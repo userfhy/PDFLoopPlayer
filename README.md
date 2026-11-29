@@ -118,9 +118,9 @@ Windows executables are typically written to `bin/`. Before distributing a build
 
 The application version is stored in the root `VERSION` file and is also shown in the app footer. Before releasing, update `VERSION` to the desired stable three-part version (for example, `1.2.3`) and commit the change. The workflow reads the version automatically; no version input is required when starting the run.
 
-The workflow at `.github/workflows/release.yml` is triggered manually with **Run workflow** in GitHub Actions. It does not publish on pushes or pull requests. It generates/updates the GitHub Release notes, builds a Windows x64 per-user NSIS installer, and creates or updates the release `v<version>` (for example, `v1.2.3`). The installer is named `pdfloopplayer-<version>-amd64-installer.exe`, such as `pdfloopplayer-0.0.1-amd64-installer.exe`.
+The workflow at `.github/workflows/release.yml` is triggered manually with **Run workflow** in GitHub Actions. It does not publish on pushes or pull requests. It builds a Windows x64 per-user NSIS installer, generates release notes, and publishes `v<version>` with an installer named `pdfloopplayer-<version>-amd64-installer.exe`.
 
-You can rerun the workflow with the same version to publish a newer build: it moves the matching version tag to the commit being built and replaces the installer asset and release notes. The repository must allow GitHub Actions to write contents (`contents: write`).
+By default, the workflow refuses to overwrite an existing version. To replace one, enable **replace_existing_version** when manually starting the workflow. The existing release is converted to a draft, its version tag is moved to the selected commit, and the installer and release notes are replaced before the release is published again. The repository must allow GitHub Actions to write contents (`contents: write`).
 
 ## Data and privacy
 

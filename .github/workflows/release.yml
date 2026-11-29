@@ -1,7 +1,14 @@
-name: Release Windows NSIS
+name: Build Windows Release
+run-name: Manual Release · ${{ github.ref_name }}
 
 on:
   workflow_dispatch:
+    inputs:
+      replace_existing_version:
+        description: '替换同版本发布（将旧发布转草稿，替换附件并移动标签到本次提交）'
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: write
@@ -100,34 +107,54 @@ jobs:
           GH_REPO: ${{ github.repository }}
           RELEASE_VERSION: ${{ steps.version.outputs.value }}
           SOURCE_SHA: ${{ github.sha }}
+          REPLACE_EXISTING_VERSION: ${{ inputs.replace_existing_version }}
         run: |
           $tag = "v$env:RELEASE_VERSION"
           $tagRef = "refs/tags/$tag"
-          $matchingRefs = gh api "repos/$env:GH_REPO/git/matching-refs/tags/$tag" | ConvertFrom-Json
-          $existingTag = @($matchingRefs | Where-Object { $_.ref -ceq $tagRef })
-          if ($existingTag.Count -gt 0) {
-            gh api "repos/$env:GH_REPO/git/ref/tags/$tag" --method PATCH -f sha=$env:SOURCE_SHA -F force=true *> $null
+          $replaceExistingVersion = $env:REPLACE_EXISTING_VERSION -eq 'true'
+
+          $matchingRefsJson = gh api "repos/$env:GH_REPO/git/matching-refs/tags/$tag"
+          if ($LASTEXITCODE -ne 0) { throw "Could not look up tag $tag" }
+          $existingTag = ($matchingRefsJson | ConvertFrom-Json) | Where-Object { $_.ref -ceq $tagRef } | Select-Object -First 1
+
+          $releaseExists = $false
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) { $releaseExists = $true }
+          if (-not $replaceExistingVersion -and ($null -ne $existingTag -or $releaseExists)) {
+            throw "Release $tag already exists. Run the workflow again with replace_existing_version enabled to replace it."
+          }
+
+          if ($replaceExistingVersion -and $releaseExists) {
+            gh release edit $tag --draft *> $null
+            if ($LASTEXITCODE -ne 0) { throw "Could not convert existing release $tag to a draft" }
+          }
+
+          if ($null -eq $existingTag) {
+            gh api "repos/$env:GH_REPO/git/refs" --method POST -f "ref=$tagRef" -f "sha=$env:SOURCE_SHA" > $null
+            if ($LASTEXITCODE -ne 0) { throw "Could not create tag $tag at $env:SOURCE_SHA" }
+          } elseif ($existingTag.object.sha -cne $env:SOURCE_SHA) {
+            gh api "repos/$env:GH_REPO/git/refs/tags/$tag" --method PATCH -f "sha=$env:SOURCE_SHA" -F force=true > $null
             if ($LASTEXITCODE -ne 0) { throw "Could not move existing tag $tag to $env:SOURCE_SHA" }
           } else {
-            gh api "repos/$env:GH_REPO/git/refs" --method POST -f ref=$tagRef -f sha=$env:SOURCE_SHA *> $null
-            if ($LASTEXITCODE -ne 0) { throw "Could not create tag $tag at $env:SOURCE_SHA" }
+            Write-Host "Tag $tag already points to $env:SOURCE_SHA"
           }
 
           $notesPath = Join-Path $env:RUNNER_TEMP 'release-notes.md'
-          $notesJson = gh api "repos/$env:GH_REPO/releases/generate-notes" --method POST -f tag_name=$tag -f target_commitish=$env:SOURCE_SHA
+          $notesJson = gh api "repos/$env:GH_REPO/releases/generate-notes" --method POST -f "tag_name=$tag" -f "target_commitish=$env:SOURCE_SHA"
           if ($LASTEXITCODE -ne 0) { throw "Could not generate changelog for $tag" }
           $notes = ($notesJson | ConvertFrom-Json).body
           Set-Content -LiteralPath $notesPath -Value $notes -Encoding utf8NoBOM
 
-          gh release view $tag *> $null
-          if ($LASTEXITCODE -ne 0) {
-            gh release create $tag --target $env:SOURCE_SHA --title "PDFLoopPlayer $tag" --notes-file $notesPath
-            if ($LASTEXITCODE -ne 0) { throw "Could not create release $tag" }
+          if ($releaseExists) {
+            gh release edit $tag --draft=true --title "PDFLoopPlayer $tag" --notes-file $notesPath
+            if ($LASTEXITCODE -ne 0) { throw "Could not update draft release $tag" }
           } else {
-            gh release edit $tag --title "PDFLoopPlayer $tag" --notes-file $notesPath
-            if ($LASTEXITCODE -ne 0) { throw "Could not update release notes for $tag" }
+            gh release create $tag --target $env:SOURCE_SHA --title "PDFLoopPlayer $tag" --notes-file $notesPath --draft
+            if ($LASTEXITCODE -ne 0) { throw "Could not create draft release $tag" }
           }
 
           $installer = "bin/pdfloopplayer-$env:RELEASE_VERSION-amd64-installer.exe"
           gh release upload $tag $installer --clobber
           if ($LASTEXITCODE -ne 0) { throw "Could not upload installer to release $tag" }
+          gh release edit $tag --draft=false
+          if ($LASTEXITCODE -ne 0) { throw "Could not publish release $tag" }

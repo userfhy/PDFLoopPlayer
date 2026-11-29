@@ -88,7 +88,9 @@ npm run dev
 
 程序版本统一记录在仓库根目录的 `VERSION` 文件中，前端页脚会自动显示该版本。发布前先将 `VERSION` 更新为新的稳定三段版本号（例如 `1.2.3`）并提交；工作流会直接读取它，不需要在运行时再次输入版本号。
 
-仓库的 `.github/workflows/release.yml` 仅由 GitHub Actions 页面中的 **Run workflow** 手动触发，不会在 push 或 PR 时自动发布。工作流会自动生成并更新 GitHub Release changelog，构建 Windows x64 NSIS 用户级安装包，并以 `v` 加 `VERSION` 的值创建或更新 Release（例如 `v1.2.3`）。安装包命名为 `pdfloopplayer-版本号-amd64-installer.exe`，例如 `pdfloopplayer-0.0.1-amd64-installer.exe`。相同版本号可用于发布新程序：重复运行工作流会将同名版本标签移到本次运行的提交，并覆盖对应 Release 的安装包和更新 changelog。GitHub 仓库需允许 Actions 使用 `contents: write` 权限发布 Release。
+仓库的 `.github/workflows/release.yml` 仅由 GitHub Actions 页面中的 **Run workflow** 手动触发，不会在 push 或 PR 时自动发布。工作流会构建 Windows x64 NSIS 用户级安装包、生成发布说明，并发布 `vVERSION` 标签对应的 Release（如 `v1.2.3`）。安装包命名为 `pdfloopplayer-版本号-amd64-installer.exe`。
+
+默认情况下，工作流不会覆盖已存在的版本。要替换同一版本，请手动运行工作流时启用 **replace_existing_version**：现有 Release 会先转为草稿，再将版本标签移到本次提交，替换安装包和发布说明，最后重新发布。GitHub 仓库需允许 Actions 使用 `contents: write` 权限发布 Release。
 
 ## 构建与检查
 
