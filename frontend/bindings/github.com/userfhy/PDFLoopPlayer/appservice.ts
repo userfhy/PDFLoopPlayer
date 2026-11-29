@@ -16,6 +16,13 @@ export function AddPDFPaths(paths: string[] | null): $CancellablePromise<$models
     return $Call.ByID(1353971475, paths);
 }
 
+/**
+ * ClosePlaybackWindow closes the dedicated playback window when it is open.
+ */
+export function ClosePlaybackWindow(): $CancellablePromise<void> {
+    return $Call.ByID(1483023275);
+}
+
 export function DeletePDF(id: string): $CancellablePromise<void> {
     return $Call.ByID(4214199077, id);
 }
@@ -35,10 +42,25 @@ export function ListPDFs(): $CancellablePromise<$models.PDFItem[] | null> {
 }
 
 /**
+ * ListScreens returns available displays for the playback destination selector.
+ */
+export function ListScreens(): $CancellablePromise<$models.ScreenOption[] | null> {
+    return $Call.ByID(2499322267);
+}
+
+/**
  * MovePDF direction: -1 上移，1 下移。
  */
 export function MovePDF(id: string, direction: number): $CancellablePromise<void> {
     return $Call.ByID(4143814079, id, direction);
+}
+
+/**
+ * OpenPlaybackWindow opens the playback view fullscreen on the requested display.
+ * Use "current" to follow the active control window, or "primary" as a fallback.
+ */
+export function OpenPlaybackWindow(screenID: string): $CancellablePromise<void> {
+    return $Call.ByID(101579687, screenID);
 }
 
 /**

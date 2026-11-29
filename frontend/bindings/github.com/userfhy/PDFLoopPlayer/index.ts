@@ -7,5 +7,6 @@ export {
 };
 
 export type {
-    PDFItem
+    PDFItem,
+    ScreenOption
 } from "./models.js";

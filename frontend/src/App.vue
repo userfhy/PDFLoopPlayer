@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref, shallowRef } from 'vue'
 import * as pdfjsLib from 'pdfjs-dist'
 import workerSrc from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
 import type { PDFItem } from '../bindings/github.com/userfhy/PDFLoopPlayer/models'
@@ -7,7 +7,9 @@ import {
   DeletePDF,
   GetPDFData,
   ListPDFs,
+  ListScreens,
   MovePDF,
+  OpenPlaybackWindow,
   PickFolder,
   PickPDFs,
   ScanFolder,
@@ -26,10 +28,15 @@ const previewPage = ref(1)
 const previewTotalPages = ref(0)
 const previewCanvas = ref<HTMLCanvasElement | null>(null)
 const previewLoading = ref(false)
+const previewRotation = ref(0)
+const previewPDF = shallowRef<pdfjsLib.PDFDocumentProxy | null>(null)
+let previewLoadingTask: pdfjsLib.PDFDocumentLoadingTask | null = null
 const filterText = ref('')
+const screens = ref<{ id: string; name: string; isPrimary: boolean }[]>([])
+const selectedScreenId = ref('')
 
 type Theme = 'dark' | 'light'
-const theme = ref<Theme>(localStorage.getItem('pdf-loop-player-theme') === 'light' ? 'light' : 'dark')
+const theme = ref<Theme>(localStorage.getItem('pdf-loop-player-theme') === 'dark' ? 'dark' : 'light')
 document.documentElement.dataset.theme = theme.value
 
 function toggleTheme() {
@@ -159,6 +166,8 @@ async function moveItem(item: PDFItem, direction: number) {
 
 async function openPreview(item: PDFItem) {
   previewItem.value = item
+  previewRotation.value = 0
+  previewPDF.value = null
   previewPage.value = 1
   previewTotalPages.value = 0
   previewLoading.value = true
@@ -169,12 +178,12 @@ async function openPreview(item: PDFItem) {
     const bytes = new Uint8Array(binary.length)
     for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
 
-    const pdf = await pdfjsLib.getDocument({ data: bytes }).promise
+    previewLoadingTask = pdfjsLib.getDocument({ data: bytes })
+    const pdf = await previewLoadingTask.promise
+    previewPDF.value = pdf
     previewTotalPages.value = pdf.numPages
     await nextTick()
     await renderPreviewPage(pdf, 1)
-    // Store the document on the preview component for page navigation.
-    ;(previewCanvas.value as HTMLCanvasElement & { __pdf?: pdfjsLib.PDFDocumentProxy }).__pdf = pdf
   } catch (error) {
     showError(error)
     previewItem.value = null
@@ -190,11 +199,11 @@ async function renderPreviewPage(pdf: pdfjsLib.PDFDocumentProxy, pageNumber: num
   const context = canvas.getContext('2d')
   if (!context) return
 
-  const baseViewport = page.getViewport({ scale: 1 })
+  const baseViewport = page.getViewport({ scale: 1, rotation: page.rotate + previewRotation.value })
   const maxWidth = Math.max(320, Math.min(window.innerWidth - 160, 1100))
   const maxHeight = Math.max(300, window.innerHeight - 210)
   const scale = Math.min(maxWidth / baseViewport.width, maxHeight / baseViewport.height)
-  const viewport = page.getViewport({ scale })
+  const viewport = page.getViewport({ scale, rotation: page.rotate + previewRotation.value })
   const dpr = window.devicePixelRatio || 1
 
   canvas.width = Math.floor(viewport.width * dpr)
@@ -210,8 +219,7 @@ async function renderPreviewPage(pdf: pdfjsLib.PDFDocumentProxy, pageNumber: num
 }
 
 async function changePreviewPage(delta: number) {
-  const canvas = previewCanvas.value as (HTMLCanvasElement & { __pdf?: pdfjsLib.PDFDocumentProxy }) | null
-  const pdf = canvas?.__pdf
+  const pdf = previewPDF.value
   if (!pdf) return
   const next = Math.max(1, Math.min(previewTotalPages.value, previewPage.value + delta))
   if (next === previewPage.value) return
@@ -226,15 +234,52 @@ async function changePreviewPage(delta: number) {
   }
 }
 
+async function rotatePreview(direction: number) {
+  if (!previewPDF.value) return
+  previewRotation.value = (previewRotation.value + direction + 360) % 360
+  previewLoading.value = true
+  try {
+    await renderPreviewPage(previewPDF.value, previewPage.value)
+  } catch (error) {
+    showError(error)
+  } finally {
+    previewLoading.value = false
+  }
+}
+
 function closePreview() {
-  const canvas = previewCanvas.value as (HTMLCanvasElement & { __pdf?: pdfjsLib.PDFDocumentProxy }) | null
-  canvas?.__pdf?.destroy()
+  void previewLoadingTask?.destroy()
+  previewLoadingTask = null
+  previewPDF.value = null
   previewItem.value = null
 }
 
-onMounted(loadItems)
-</script>
+async function loadScreens() {
+  try {
+    screens.value = (await ListScreens()) ?? []
+    selectedScreenId.value = screens.value.find(screen => !screen.isPrimary)?.id ?? screens.value[0]?.id ?? ''
+  } catch (error) {
+    showError(error)
+  }
+}
 
+async function startPlayback(screenId: string) {
+  if (enabledCount.value === 0) {
+    errorMessage.value = '请先启用至少一个 PDF 文件'
+    return
+  }
+  try {
+    await OpenPlaybackWindow(screenId)
+  } catch (error) {
+    showError(error)
+  }
+}
+
+onMounted(() => {
+  void loadItems()
+  void loadScreens()
+})
+</script>
 <template>
   <div class="app-shell">
     <header class="topbar">
@@ -247,7 +292,7 @@ onMounted(loadItems)
       </div>
       <div class="top-actions">
         <button class="btn btn-ghost theme-toggle" :aria-label="theme === 'dark' ? '切换到亮色主题' : '切换到暗色主题'" @click="toggleTheme">
-          <span aria-hidden="true">{{ theme === 'dark' ? '☀' : '☾' }}</span>
+          <span aria-hidden="true">{{ theme === 'dark' ? '?' : '?' }}</span>
           {{ theme === 'dark' ? '亮色主题' : '暗色主题' }}
         </button>
         <button class="btn btn-ghost" :disabled="loading" @click="loadItems">刷新列表</button>
@@ -283,6 +328,25 @@ onMounted(loadItems)
         </div>
       </section>
 
+      <section class="playback-panel panel">
+        <div class="panel-heading">
+          <div>
+            <h2>自动播放</h2>
+            <p>按列表顺序循环播放已启用 PDF，并根据每个文件的停留设置自动翻页。</p>
+          </div>
+          <div class="playback-actions">
+            <button class="btn btn-primary" :disabled="enabledCount === 0" @click="startPlayback('current')">当前屏幕全屏</button>
+            <select v-model="selectedScreenId" class="select-input" aria-label="选择播放显示器">
+              <option v-for="screen in screens" :key="screen.id" :value="screen.id">
+                {{ screen.name }}{{ screen.isPrimary ? '（主屏）' : '' }}
+              </option>
+            </select>
+            <button class="btn btn-outline" :disabled="enabledCount === 0 || !selectedScreenId" @click="startPlayback(selectedScreenId)">在所选屏幕新窗口播放</button>
+            <button class="icon-btn" title="刷新显示器列表" @click="loadScreens">刷新屏幕</button>
+          </div>
+        </div>
+        <div v-if="screens.length < 2" class="screen-hint">当前只检测到一个显示器；连接第二屏后点击“刷新屏幕”即可选择。</div>
+      </section>
       <section class="import-panel panel">
         <div class="panel-heading">
           <div>
@@ -370,8 +434,8 @@ onMounted(loadItems)
                 </td>
                 <td>
                   <div class="row-actions">
-                    <button class="icon-btn" title="上移" :disabled="index === 0" @click="moveItem(item, -1)">↑</button>
-                    <button class="icon-btn" title="下移" :disabled="index === filteredItems.length - 1" @click="moveItem(item, 1)">↓</button>
+                    <button class="icon-btn move-btn" title="上移" aria-label="上移" :disabled="index === 0" @click="moveItem(item, -1)"><svg aria-hidden="true" viewBox="0 0 20 20"><path d="M10 3 4 9h3v8h6V9h3z" /></svg><span>上移</span></button>
+                    <button class="icon-btn move-btn" title="下移" aria-label="下移" :disabled="index === filteredItems.length - 1" @click="moveItem(item, 1)"><svg aria-hidden="true" viewBox="0 0 20 20"><path d="m10 17 6-6h-3V3H7v8H4z" /></svg><span>下移</span></button>
                     <button class="icon-btn preview-btn" title="预览 PDF" @click="openPreview(item)">预览</button>
                     <button class="icon-btn danger-btn" title="从列表移除" @click="removeItem(item)">删除</button>
                     <button class="icon-btn save-btn" title="保存播放设置" @click="saveSettings(item)">保存</button>
@@ -403,9 +467,11 @@ onMounted(loadItems)
           <canvas ref="previewCanvas"></canvas>
         </div>
         <footer class="preview-footer">
+          <button class="btn btn-outline" :disabled="previewLoading" @click="rotatePreview(-90)">左旋转</button>
           <button class="btn btn-outline" :disabled="previewPage <= 1 || previewLoading" @click="changePreviewPage(-1)">上一页</button>
-          <span>第 {{ previewPage }} / {{ previewTotalPages }} 页</span>
+          <span>Page {{ previewPage }} / {{ previewTotalPages }} ? {{ previewRotation }}?</span>
           <button class="btn btn-outline" :disabled="previewPage >= previewTotalPages || previewLoading" @click="changePreviewPage(1)">下一页</button>
+          <button class="btn btn-outline" :disabled="previewLoading" @click="rotatePreview(90)">右旋转</button>
         </footer>
       </div>
     </div>

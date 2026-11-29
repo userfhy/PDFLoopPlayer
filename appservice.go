@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -28,9 +29,16 @@ type PDFItem struct {
 	ModifiedAt    string `json:"modifiedAt"`
 }
 
+type ScreenOption struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	IsPrimary bool   `json:"isPrimary"`
+}
+
 type AppService struct {
-	db  *sql.DB
-	app *application.App
+	db           *sql.DB
+	app          *application.App
+	playbackLock sync.Mutex
 }
 
 func NewAppService() (*AppService, error) {
@@ -351,4 +359,100 @@ func (s *AppService) GetPDFData(id string) ([]byte, error) {
 		return nil, fmt.Errorf("PDF 文件为空")
 	}
 	return data, nil
+}
+
+// ListScreens returns available displays for the playback destination selector.
+func (s *AppService) ListScreens() ([]ScreenOption, error) {
+	if s.app == nil {
+		return nil, fmt.Errorf("application is not initialized")
+	}
+	screens := s.app.Screen.GetAll()
+	options := make([]ScreenOption, 0, len(screens))
+	for _, screen := range screens {
+		if screen == nil {
+			continue
+		}
+		name := strings.TrimSpace(screen.Name)
+		if name == "" {
+			name = fmt.Sprintf("Display %d", len(options)+1)
+		}
+		options = append(options, ScreenOption{ID: screen.ID, Name: name, IsPrimary: screen.IsPrimary})
+	}
+	return options, nil
+}
+
+// OpenPlaybackWindow opens the playback view fullscreen on the requested display.
+// Use "current" to follow the active control window, or "primary" as a fallback.
+func (s *AppService) OpenPlaybackWindow(screenID string) error {
+	if s.app == nil {
+		return fmt.Errorf("application is not initialized")
+	}
+	s.playbackLock.Lock()
+	defer s.playbackLock.Unlock()
+
+	var target *application.Screen
+	switch screenID {
+	case "", "current":
+		if current := s.app.Window.Current(); current != nil {
+			target, _ = current.GetScreen()
+		}
+	case "primary":
+		for _, screen := range s.app.Screen.GetAll() {
+			if screen.IsPrimary {
+				target = screen
+				break
+			}
+		}
+	default:
+		for _, screen := range s.app.Screen.GetAll() {
+			if screen.ID == screenID {
+				target = screen
+				break
+			}
+		}
+		if target == nil {
+			return fmt.Errorf("requested display was not found; refresh the display list and try again")
+		}
+	}
+	if target == nil {
+		for _, screen := range s.app.Screen.GetAll() {
+			if screen.IsPrimary {
+				target = screen
+				break
+			}
+		}
+	}
+	if target == nil {
+		return fmt.Errorf("no available display")
+	}
+
+	if existing, ok := s.app.Window.GetByName("pdf-playback"); ok {
+		existing.Close()
+	}
+	window := s.app.Window.NewWithOptions(application.WebviewWindowOptions{
+		Name:             "pdf-playback",
+		Title:            "PDFLoopPlayer Playback",
+		URL:              "/?playback=1",
+		Width:            target.WorkArea.Width,
+		Height:           target.WorkArea.Height,
+		X:                0,
+		Y:                0,
+		Screen:           target,
+		InitialPosition:  application.WindowXY,
+		StartState:       application.WindowStateFullscreen,
+		Frameless:        true,
+		BackgroundColour: application.RGBA{Red: 0, Green: 0, Blue: 0, Alpha: 255},
+	})
+	window.Show()
+	return nil
+}
+
+// ClosePlaybackWindow closes the dedicated playback window when it is open.
+func (s *AppService) ClosePlaybackWindow() {
+	if s.app == nil {
+		return
+	}
+	if window, ok := s.app.Window.GetByName("pdf-playback"); ok {
+		window.Close()
+	}
 }

@@ -13,3 +13,9 @@ export interface PDFItem {
     "fileSize": number;
     "modifiedAt": string;
 }
+
+export interface ScreenOption {
+    "id": string;
+    "name": string;
+    "isPrimary": boolean;
+}
