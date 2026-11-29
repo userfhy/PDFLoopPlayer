@@ -1,13 +1,13 @@
 [Desktop Entry]
 Version=1.0
-Name=My Product
-Comment=A PDFLoopPlayer application
+Name=PDFLoopPlayer
+Comment=Local PDF playlist manager
 # The Exec line includes %u to pass the URL to the application
-Exec=/usr/local/bin/pdfloopplayer.exe %u
+Exec=/usr/local/bin/pdfloopplayer %u
 Terminal=false
 Type=Application
-Icon=pdfloopplayer.exe
+Icon=pdfloopplayer
 Categories=Utility;
-StartupWMClass=pdfloopplayer.exe
+StartupWMClass=pdfloopplayer
 
  

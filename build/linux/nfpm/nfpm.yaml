@@ -3,26 +3,26 @@
 #
 # The lines below are called `modelines`. See `:help modeline`
 
-name: "pdfloopplayer.exe"
+name: "pdfloopplayer"
 arch: ${GOARCH}
 platform: "linux"
-version: "0.1.0"
+version: "0.0.1"
 section: "default"
 priority: "extra"
 maintainer: ${GIT_COMMITTER_NAME} <${GIT_COMMITTER_EMAIL}>
-description: "A PDFLoopPlayer application"
-vendor: "My Company"
+description: "Local PDF playlist manager"
+vendor: "userfhy"
 homepage: "https://wails.io"
 license: "MIT"
 release: "1"
 
 contents:
-  - src: "./bin/pdfloopplayer.exe"
-    dst: "/usr/local/bin/pdfloopplayer.exe"
+  - src: "./bin/pdfloopplayer"
+    dst: "/usr/local/bin/pdfloopplayer"
   - src: "./build/appicon.png"
-    dst: "/usr/share/icons/hicolor/128x128/apps/pdfloopplayer.exe.png"
-  - src: "./build/linux/pdfloopplayer.exe.desktop"
-    dst: "/usr/share/applications/pdfloopplayer.exe.desktop"
+    dst: "/usr/share/icons/hicolor/128x128/apps/pdfloopplayer.png"
+  - src: "./build/linux/pdfloopplayer.desktop"
+    dst: "/usr/share/applications/pdfloopplayer.desktop"
 
 # Default dependencies for the GTK4 + WebKitGTK 6.0 stack (Ubuntu 24.04+ / Debian 13+)
 depends:

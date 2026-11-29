@@ -1,0 +1,117 @@
+name: Release Windows NSIS
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Release version (for example 1.2.3; do not include the v prefix)
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ inputs.version }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-release:
+    name: Build and publish NSIS installer
+    runs-on: windows-latest
+    steps:
+      - name: Validate release version
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: |
+          if ($env:RELEASE_VERSION -notmatch '^\d+\.\d+\.\d+$') {
+            throw 'Version must be stable semver, e.g. 1.2.3 (without the v prefix or prerelease suffix)'
+          }
+
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.x'
+          cache: true
+          cache-dependency-path: go.sum
+
+      - name: Setup Vite+ and Node.js
+        uses: voidzero-dev/setup-vp@v1.21.2
+        with:
+          working-directory: frontend
+          node-version: '24'
+          cache: true
+
+      - name: Install Wails v3 CLI
+        shell: pwsh
+        run: |
+          go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0
+          $goBin = Join-Path (go env GOPATH) 'bin'
+          $goBin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          $env:PATH = "$goBin;$env:PATH"
+          wails3 version
+
+      - name: Install NSIS
+        shell: pwsh
+        run: |
+          choco install nsis --no-progress -y
+          $nsis = Join-Path ${env:ProgramFiles(x86)} 'NSIS'
+          if (-not (Test-Path (Join-Path $nsis 'makensis.exe'))) {
+            throw 'NSIS installation did not provide makensis.exe'
+          }
+          $nsis | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          $env:PATH = "$nsis;$env:PATH"
+          makensis -VERSION
+
+      - name: Apply release version to Windows build metadata
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: |
+          $configPath = 'build/config.yml'
+          $config = Get-Content -LiteralPath $configPath -Raw
+          $config = [regex]::Replace($config, '(?m)^  version: "[^"]+"', "  version: `"$env:RELEASE_VERSION`"")
+          Set-Content -LiteralPath $configPath -Value $config -Encoding utf8NoBOM
+          wails3 task common:update:build-assets
+
+      - name: Build and package NSIS installer
+        shell: pwsh
+        run: wails3 task windows:package INSTALL_SCOPE=user
+
+      - name: Verify installer
+        shell: pwsh
+        run: |
+          $installer = 'bin/pdfloopplayer-amd64-installer.exe'
+          if (-not (Test-Path -LiteralPath $installer)) {
+            throw "Expected installer not found: $installer"
+          }
+          Get-Item -LiteralPath $installer | Select-Object FullName, Length
+
+      - name: Create or update GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_VERSION: ${{ inputs.version }}
+          SOURCE_SHA: ${{ github.sha }}
+        run: |
+          $tag = "v$env:RELEASE_VERSION"
+          $localTagCommit = git rev-parse --verify "refs/tags/$tag^{commit}" 2>$null
+          if ($LASTEXITCODE -eq 0 -and $localTagCommit -ne $env:SOURCE_SHA) {
+            throw "Tag $tag already points to $localTagCommit, not this workflow's commit $env:SOURCE_SHA. Use a new version to avoid publishing mismatched source and binaries."
+          }
+
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag --target $env:SOURCE_SHA --title "PDFLoopPlayer $tag" --generate-notes
+            if ($LASTEXITCODE -ne 0) { throw "Could not create release $tag" }
+          }
+
+          gh release upload $tag 'bin/pdfloopplayer-amd64-installer.exe' --clobber
+          if ($LASTEXITCODE -ne 0) { throw "Could not upload installer to release $tag" }

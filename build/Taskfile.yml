@@ -199,9 +199,14 @@ tasks:
       - "appicon.icon"
     generates:
       - "darwin/icons.icns"
+      - "darwin/dmg-file-icon.icns"
+      - "darwin/dmg-file-icon.png"
       - "windows/icon.ico"
+      - "windows/tray.ico"
+      - "../frontend/public/appicon.png"
     cmds:
-      - wails3 generate icons -input appicon.png -macfilename darwin/icons.icns -windowsfilename windows/icon.ico -iconcomposerinput appicon.icon -macassetdir darwin
+      - wails3 generate icons -input appicon.png -sizes 256,128,64,48,40,32,28,24,20,16 -macfilename darwin/icons.icns -windowsfilename windows/icon.ico -iconcomposerinput appicon.icon -macassetdir darwin
+      - '{{if eq OS "windows"}}powershell -NoProfile -Command "Copy-Item windows/icon.ico windows/tray.ico -Force; Copy-Item darwin/icons.icns darwin/dmg-file-icon.icns -Force; Copy-Item appicon.png darwin/dmg-file-icon.png -Force; Copy-Item appicon.png ../frontend/public/appicon.png -Force"{{else}}cp windows/icon.ico windows/tray.ico && cp darwin/icons.icns darwin/dmg-file-icon.icns && cp appicon.png darwin/dmg-file-icon.png && cp appicon.png ../frontend/public/appicon.png{{end}}'
 
   dev:frontend:
     summary: Runs the frontend in development mode

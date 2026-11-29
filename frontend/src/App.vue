@@ -284,7 +284,7 @@ onMounted(() => {
   <div class="app-shell">
     <header class="topbar">
       <div class="brand">
-        <div class="brand-mark">PDF</div>
+        <img class="brand-mark" src="/appicon.png" alt="PDFLoopPlayer 图标" />
         <div>
           <div class="brand-title">PDFLoopPlayer</div>
           <div class="brand-subtitle">本地 PDF 播放列表</div>
@@ -292,7 +292,13 @@ onMounted(() => {
       </div>
       <div class="top-actions">
         <button class="btn btn-ghost theme-toggle" :aria-label="theme === 'dark' ? '切换到亮色主题' : '切换到暗色主题'" @click="toggleTheme">
-          <span aria-hidden="true">{{ theme === 'dark' ? '?' : '?' }}</span>
+          <svg class="theme-toggle-icon" aria-hidden="true" focusable="false" viewBox="0 0 24 24">
+            <g v-if="theme === 'dark'">
+              <circle cx="12" cy="12" r="4" />
+              <path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5" />
+            </g>
+            <path v-else d="M20.9 13.35A9 9 0 0 1 10.65 3.1 9 9 0 1 0 20.9 13.35Z" />
+          </svg>
           {{ theme === 'dark' ? '亮色主题' : '暗色主题' }}
         </button>
         <button class="btn btn-ghost" :disabled="loading" @click="loadItems">刷新列表</button>
@@ -448,7 +454,7 @@ onMounted(() => {
       </section>
 
       <footer class="footer">
-        <span>PDFLoopPlayer · 本地运行 · SQLite 配置存储</span>
+        <span>PDFLoopPlayer · 作者 <a href="https://github.com/userfhy" target="_blank" rel="noopener noreferrer">userfhy</a> · <a href="https://github.com/userfhy/PDFLoopPlayer" target="_blank" rel="noopener noreferrer">GitHub 开源仓库</a> · <a href="https://github.com/userfhy/PDFLoopPlayer/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">MIT License</a></span>
         <span>第一阶段：文件管理与 PDF 预览</span>
       </footer>
     </main>
