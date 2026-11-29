@@ -1,0 +1,26 @@
+﻿# Go build outputs
+/bin/
+*.exe
+*.dll
+*.so
+*.dylib
+
+# Go test and profiling artifacts
+*.test
+*.out
+*.prof
+coverage.out
+
+# Wails / frontend build artifacts
+/frontend/dist/*
+!/frontend/dist/.gitkeep
+/frontend/node_modules/
+
+# Editor and OS files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+
