@@ -4,12 +4,14 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -69,13 +71,16 @@ type PlaybackCommand struct {
 }
 
 type AppService struct {
-	db              *sql.DB
-	app             *application.App
-	mainWindow      application.Window
-	playbackLock    sync.Mutex
-	stateLock       sync.Mutex
-	playbackState   PlaybackState
-	playbackSession uint64
+	db                 *sql.DB
+	app                *application.App
+	mainWindow         application.Window
+	playbackLock       sync.Mutex
+	stateLock          sync.Mutex
+	playbackState      PlaybackState
+	playbackSession    uint64
+	english            atomic.Bool
+	languageLock       sync.Mutex
+	updateTrayLanguage func()
 }
 
 func NewAppService() (*AppService, error) {
@@ -96,6 +101,10 @@ func NewAppService() (*AppService, error) {
 
 	s := &AppService{db: db}
 	if err := s.initDB(); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if err := s.loadLanguage(); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -223,10 +232,10 @@ func (s *AppService) GetPlaybackSettings() (PlaybackSettings, error) {
 // UpdatePlaybackSettings 保存全局播放方式与播放次数设置。
 func (s *AppService) UpdatePlaybackSettings(playMode string, repeatMode string) error {
 	if playMode != "sequential" && playMode != "random" {
-		return fmt.Errorf("不支持的播放方式")
+		return errors.New(s.localized("不支持的播放方式", "Unsupported play order"))
 	}
 	if repeatMode != "loop" && repeatMode != "once" {
-		return fmt.Errorf("不支持的播放次数设置")
+		return errors.New(s.localized("不支持的播放次数设置", "Unsupported repeat setting"))
 	}
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -293,13 +302,13 @@ func (s *AppService) ListPDFs() ([]PDFItem, error) {
 // PickPDFs 使用 Windows 原生文件选择框添加一个或多个 PDF 或常见图片文件。
 func (s *AppService) PickPDFs() ([]PDFItem, error) {
 	if s.app == nil {
-		return nil, fmt.Errorf("应用尚未初始化")
+		return nil, errors.New(s.localized("应用尚未初始化", "The application is not initialized"))
 	}
 	paths, err := s.app.Dialog.OpenFile().
-		SetTitle("选择要加入播放列表的 PDF 或图片").
-		AddFilter("PDF 与图片文件", "*.pdf;*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.gif;*.svg;*.avif").
-		AddFilter("PDF 文件", "*.pdf").
-		AddFilter("常见图片文件", "*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.gif;*.svg;*.avif").
+		SetTitle(s.localized("选择要加入播放列表的 PDF 或图片", "Choose PDFs or images to add to the playlist")).
+		AddFilter(s.localized("PDF 与图片文件", "PDF and image files"), "*.pdf;*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.gif;*.svg;*.avif").
+		AddFilter(s.localized("PDF 文件", "PDF files"), "*.pdf").
+		AddFilter(s.localized("常见图片文件", "Image files"), "*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.gif;*.svg;*.avif").
 		CanChooseFiles(true).
 		CanChooseDirectories(false).
 		PromptForMultipleSelection()
@@ -318,10 +327,10 @@ func (s *AppService) PickPDFs() ([]PDFItem, error) {
 // PickFolder 选择一个目录，将目录第一层中的 PDF 与图片加入播放列表。
 func (s *AppService) PickFolder() ([]PDFItem, error) {
 	if s.app == nil {
-		return nil, fmt.Errorf("应用尚未初始化")
+		return nil, errors.New(s.localized("应用尚未初始化", "The application is not initialized"))
 	}
 	folder, err := s.app.Dialog.OpenFile().
-		SetTitle("选择包含 PDF 或图片的文件夹").
+		SetTitle(s.localized("选择包含 PDF 或图片的文件夹", "Choose a folder containing PDFs or images")).
 		CanChooseDirectories(true).
 		CanChooseFiles(false).
 		PromptForSingleSelection()
@@ -338,11 +347,11 @@ func (s *AppService) PickFolder() ([]PDFItem, error) {
 func (s *AppService) ScanFolder(folder string) ([]PDFItem, error) {
 	folder = strings.TrimSpace(folder)
 	if folder == "" {
-		return nil, fmt.Errorf("目录不能为空")
+		return nil, errors.New(s.localized("目录不能为空", "The folder path cannot be empty"))
 	}
 	entries, err := os.ReadDir(folder)
 	if err != nil {
-		return nil, fmt.Errorf("读取目录失败: %w", err)
+		return nil, fmt.Errorf(s.localized("读取目录失败: %w", "Could not read the folder: %w"), err)
 	}
 	sort.Slice(entries, func(i, j int) bool {
 		return strings.ToLower(entries[i].Name()) < strings.ToLower(entries[j].Name())
@@ -384,7 +393,7 @@ func (s *AppService) addPDFPaths(paths []string) error {
 		}
 		info, err := os.Stat(absPath)
 		if err != nil {
-			return fmt.Errorf("文件不可访问 %s: %w", absPath, err)
+			return fmt.Errorf(s.localized("文件不可访问 %s: %w", "Could not access file %s: %w"), absPath, err)
 		}
 		if info.IsDir() {
 			continue
@@ -402,7 +411,7 @@ func (s *AppService) addPDFPaths(paths []string) error {
 			        (SELECT COALESCE(MAX(sort_order), -1) + 1 FROM pdf_items), ?, ?)
 		`, id, absPath, filepath.Base(absPath), info.Size(), info.ModTime().Format(time.RFC3339))
 		if err != nil {
-			return fmt.Errorf("写入播放列表失败: %w", err)
+			return fmt.Errorf(s.localized("写入播放列表失败: %w", "Could not update the playlist: %w"), err)
 		}
 	}
 	return nil
@@ -410,16 +419,16 @@ func (s *AppService) addPDFPaths(paths []string) error {
 
 func (s *AppService) UpdatePDFSettings(id string, enabled bool, pageDuration int, totalDuration int, timingMode string, rotation int) error {
 	if pageDuration < 1 || pageDuration > 3600 {
-		return fmt.Errorf("每页停留时间必须在 1 到 3600 秒之间")
+		return errors.New(s.localized("每页停留时间必须在 1 到 3600 秒之间", "The page duration must be between 1 and 3600 seconds"))
 	}
 	if totalDuration < 1 || totalDuration > 86400 {
-		return fmt.Errorf("整个 PDF 播放时长必须在 1 到 86400 秒之间")
+		return errors.New(s.localized("整个 PDF 播放时长必须在 1 到 86400 秒之间", "The total PDF duration must be between 1 and 86400 seconds"))
 	}
 	if timingMode != "page" && timingMode != "document" {
-		return fmt.Errorf("不支持的计时模式")
+		return errors.New(s.localized("不支持的计时模式", "Unsupported timing mode"))
 	}
 	if rotation != 0 && rotation != 90 && rotation != 180 && rotation != 270 {
-		return fmt.Errorf("旋转角度必须为 0、90、180 或 270 度")
+		return errors.New(s.localized("旋转角度必须为 0、90、180 或 270 度", "Rotation must be 0, 90, 180, or 270 degrees"))
 	}
 	enabledInt := 0
 	if enabled {
@@ -435,7 +444,7 @@ func (s *AppService) UpdatePDFSettings(id string, enabled bool, pageDuration int
 	}
 	n, _ := result.RowsAffected()
 	if n == 0 {
-		return fmt.Errorf("没有找到对应的 PDF 记录")
+		return errors.New(s.localized("没有找到对应的 PDF 记录", "The playlist item was not found"))
 	}
 	return nil
 }
@@ -447,7 +456,7 @@ func (s *AppService) DeletePDF(id string) error {
 	}
 	n, _ := result.RowsAffected()
 	if n == 0 {
-		return fmt.Errorf("记录不存在或已删除")
+		return errors.New(s.localized("记录不存在或已删除", "The playlist item no longer exists"))
 	}
 	return nil
 }
@@ -455,7 +464,7 @@ func (s *AppService) DeletePDF(id string) error {
 // MovePDF direction: -1 上移，1 下移。
 func (s *AppService) MovePDF(id string, direction int) error {
 	if direction != -1 && direction != 1 {
-		return fmt.Errorf("移动方向只能是 -1 或 1")
+		return errors.New(s.localized("移动方向只能是 -1 或 1", "The move direction must be -1 or 1"))
 	}
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -490,7 +499,7 @@ func (s *AppService) MovePDF(id string, direction int) error {
 		}
 	}
 	if index < 0 {
-		return fmt.Errorf("记录不存在")
+		return errors.New(s.localized("记录不存在", "The playlist item was not found"))
 	}
 	target := index + direction
 	if target < 0 || target >= len(ids) {
@@ -513,10 +522,10 @@ func (s *AppService) GetPDFData(id string) ([]byte, error) {
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, fmt.Errorf("读取文件失败: %w", err)
+		return nil, fmt.Errorf(s.localized("读取文件失败: %w", "Could not read the file: %w"), err)
 	}
 	if len(data) == 0 {
-		return nil, fmt.Errorf("文件内容为空")
+		return nil, errors.New(s.localized("文件内容为空", "The file is empty"))
 	}
 	return data, nil
 }
@@ -562,7 +571,7 @@ func (s *AppService) SendPlaybackCommand(action string, value string) {
 // ListScreens returns available displays for the playback destination selector.
 func (s *AppService) ListScreens() ([]ScreenOption, error) {
 	if s.app == nil {
-		return nil, fmt.Errorf("application is not initialized")
+		return nil, errors.New(s.localized("应用尚未初始化", "The application is not initialized"))
 	}
 	screens := s.app.Screen.GetAll()
 	options := make([]ScreenOption, 0, len(screens))
@@ -571,9 +580,6 @@ func (s *AppService) ListScreens() ([]ScreenOption, error) {
 			continue
 		}
 		name := strings.TrimSpace(screen.Name)
-		if name == "" {
-			name = fmt.Sprintf("Display %d", len(options)+1)
-		}
 		options = append(options, ScreenOption{ID: screen.ID, Name: name, IsPrimary: screen.IsPrimary})
 	}
 	return options, nil
@@ -583,7 +589,7 @@ func (s *AppService) ListScreens() ([]ScreenOption, error) {
 // Use "current" to follow the active control window, or "primary" as a fallback.
 func (s *AppService) OpenPlaybackWindow(screenID string) error {
 	if s.app == nil {
-		return fmt.Errorf("application is not initialized")
+		return errors.New(s.localized("应用尚未初始化", "The application is not initialized"))
 	}
 	s.playbackLock.Lock()
 	defer s.playbackLock.Unlock()
@@ -611,7 +617,7 @@ func (s *AppService) OpenPlaybackWindow(screenID string) error {
 			}
 		}
 		if target == nil {
-			return fmt.Errorf("requested display was not found; refresh the display list and try again")
+			return errors.New(s.localized("找不到指定显示器，请刷新显示器列表后重试", "The selected display was not found. Refresh the display list and try again"))
 		}
 	}
 	if target == nil {
@@ -623,7 +629,7 @@ func (s *AppService) OpenPlaybackWindow(screenID string) error {
 		}
 	}
 	if target == nil {
-		return fmt.Errorf("no available display")
+		return errors.New(s.localized("没有可用的显示器", "No display is available"))
 	}
 
 	var mainScreen *application.Screen
@@ -632,9 +638,6 @@ func (s *AppService) OpenPlaybackWindow(screenID string) error {
 	}
 	isRemote := (mainScreen != nil && target.ID != mainScreen.ID) || (mainScreen == nil && !target.IsPrimary)
 	screenName := strings.TrimSpace(target.Name)
-	if screenName == "" {
-		screenName = "指定显示器"
-	}
 
 	if existing, ok := s.app.Window.GetByName("pdf-playback"); ok {
 		existing.Close()
@@ -659,7 +662,7 @@ func (s *AppService) OpenPlaybackWindow(screenID string) error {
 	}
 	window := s.app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Name:             "pdf-playback",
-		Title:            "PDFLoopPlayer Playback",
+		Title:            s.localized("PDFLoopPlayer 播放", "PDFLoopPlayer Playback"),
 		URL:              playbackURL,
 		Width:            target.WorkArea.Width,
 		Height:           target.WorkArea.Height,

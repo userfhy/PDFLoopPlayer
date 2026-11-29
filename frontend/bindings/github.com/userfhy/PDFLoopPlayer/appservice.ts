@@ -28,6 +28,13 @@ export function DeletePDF(id: string): $CancellablePromise<void> {
 }
 
 /**
+ * GetLanguage returns the saved interface language.
+ */
+export function GetLanguage(): $CancellablePromise<string> {
+    return $Call.ByID(1094280292);
+}
+
+/**
  * GetPDFData 返回 PDF 的原始字节；Wails 会将 []byte 映射为 Base64 字符串。
  */
 export function GetPDFData(id: string): $CancellablePromise<string | null> {
@@ -110,6 +117,13 @@ export function ScanFolder(folder: string): $CancellablePromise<$models.PDFItem[
  */
 export function SendPlaybackCommand(action: string, value: string): $CancellablePromise<void> {
     return $Call.ByID(425875958, action, value);
+}
+
+/**
+ * SetLanguage saves the interface language and notifies open windows.
+ */
+export function SetLanguage(language: string): $CancellablePromise<void> {
+    return $Call.ByID(3466733304, language);
 }
 
 export function UpdatePDFSettings(id: string, enabled: boolean, pageDuration: number, totalDuration: number, timingMode: string, rotation: number): $CancellablePromise<void> {

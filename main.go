@@ -39,7 +39,7 @@ func main() {
 
 	app := application.New(application.Options{
 		Name:        "PDFLoopPlayer",
-		Description: "本地 PDF 播放列表管理器",
+		Description: service.localized("本地 PDF 播放列表管理器", "Local PDF playlist manager"),
 		SingleInstance: &application.SingleInstanceOptions{
 			UniqueID: "com.userfhy.pdfloopplayer",
 			OnSecondInstanceLaunch: func(_ application.SecondInstanceData) {
@@ -100,22 +100,29 @@ func main() {
 	})
 
 	trayMenu := application.NewMenu()
-	trayMenu.Add("\u663e\u793a\u4e3b\u7a97\u53e3").OnClick(func(_ *application.Context) {
+	var updateTrayLabels []func()
+	addTrayItem := func(chinese, english string, onClick func(*application.Context)) {
+		item := trayMenu.Add(service.localized(chinese, english)).OnClick(onClick)
+		updateTrayLabels = append(updateTrayLabels, func() {
+			item.SetLabel(service.localized(chinese, english))
+		})
+	}
+	addTrayItem("显示主窗口", "Show main window", func(_ *application.Context) {
 		window.Show().Focus()
 	})
-	trayMenu.Add("\u5f00\u59cb\u64ad\u653e").OnClick(func(_ *application.Context) {
+	addTrayItem("开始播放", "Start playback", func(_ *application.Context) {
 		if err := service.OpenPlaybackWindow("primary"); err != nil {
 			log.Printf("无法从托盘开始播放: %v", err)
 		}
 	})
-	trayMenu.Add("\u6700\u5c0f\u5316\u7a97\u53e3").OnClick(func(_ *application.Context) {
+	addTrayItem("最小化窗口", "Minimize window", func(_ *application.Context) {
 		window.Minimise()
 	})
-	trayMenu.Add("\u9690\u85cf\u5230\u6258\u76d8").OnClick(func(_ *application.Context) {
+	addTrayItem("隐藏到托盘", "Hide to tray", func(_ *application.Context) {
 		window.Hide()
 	})
 	trayMenu.AddSeparator()
-	trayMenu.Add("\u9000\u51fa PDFLoopPlayer").OnClick(func(_ *application.Context) {
+	addTrayItem("退出 PDFLoopPlayer", "Quit PDFLoopPlayer", func(_ *application.Context) {
 		quitting.Store(true)
 		app.Quit()
 	})
@@ -124,6 +131,14 @@ func main() {
 	tray.SetIcon(trayIcon)
 	tray.SetTooltip("PDFLoopPlayer")
 	tray.SetMenu(trayMenu).AttachWindow(window)
+	service.updateTrayLanguage = func() {
+		application.InvokeSync(func() {
+			for _, updateLabel := range updateTrayLabels {
+				updateLabel()
+			}
+			trayMenu.Update()
+		})
+	}
 
 	window.Show()
 

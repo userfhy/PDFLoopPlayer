@@ -19,6 +19,7 @@ import {
   type FitMode,
   type PlaybackCommand
 } from './media'
+import { language, t } from './i18n'
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = workerSrc
 
@@ -44,7 +45,8 @@ const fitMode = ref<FitMode>('fit')
 let resizeTimer: ReturnType<typeof setTimeout> | undefined
 const loading = ref(true)
 const paused = ref(false)
-const errorMessage = ref('')
+const playbackError = shallowRef<(() => string) | null>(null)
+const errorMessage = computed(() => playbackError.value?.() ?? '')
 const controlsVisible = ref(!isRemoteMode)
 const failedIDs = new Set<string>()
 const rotations = new Map<string, number>()
@@ -238,7 +240,7 @@ async function tryLoadItemAt(index: number, initialPage: 'first' | 'last'): Prom
   const item = playlist.value[index]
   if (!item || failedIDs.has(item.id)) return false
   loading.value = true
-  errorMessage.value = ''
+  playbackError.value = null
   try {
     await pdfLoadingTask?.destroy()
     pdfLoadingTask = null
@@ -246,7 +248,7 @@ async function tryLoadItemAt(index: number, initialPage: 'first' | 'last'): Prom
     revokeImageUrl()
 
     const base64 = await GetPDFData(item.id)
-    if (!base64) throw new Error('文件内容为空')
+    if (!base64) throw new Error(t('emptyFile'))
 
     if (item.mediaType === 'image') {
       const url = base64ToObjectUrl(base64, mimeTypeForFilename(item.name))
@@ -259,7 +261,7 @@ async function tryLoadItemAt(index: number, initialPage: 'first' | 'last'): Prom
         }
         img.onerror = () => {
           URL.revokeObjectURL(url)
-          reject(new Error('无法解码图片文件'))
+          reject(new Error(t('invalidImage')))
         }
         img.src = url
       })
@@ -292,7 +294,8 @@ async function tryLoadItemAt(index: number, initialPage: 'first' | 'last'): Prom
     return true
   } catch (error) {
     failedIDs.add(item.id)
-    errorMessage.value = `跳过无法读取的文件：${item.name}（${error instanceof Error ? error.message : String(error)}）`
+    const detail = error instanceof Error ? error.message : String(error)
+    playbackError.value = () => t('skippedFile', { name: item.name, error: detail })
     syncRemoteState()
     return false
   }
@@ -306,7 +309,7 @@ async function finishOrLoop(): Promise<boolean> {
       ClosePlaybackWindow()
       return true
     }
-    errorMessage.value = '没有可播放的 PDF 或图片文件。'
+    playbackError.value = () => t('noPlayableFiles')
     syncRemoteState()
     return false
   }
@@ -314,7 +317,7 @@ async function finishOrLoop(): Promise<boolean> {
   if (failedIDs.size >= rawPlaylist.value.length) {
     loading.value = false
     clearSchedule()
-    errorMessage.value = '没有可播放的 PDF 或图片文件。'
+    playbackError.value = () => t('noPlayableFiles')
     syncRemoteState()
     return false
   }
@@ -325,7 +328,7 @@ async function finishOrLoop(): Promise<boolean> {
   }
   loading.value = false
   clearSchedule()
-  errorMessage.value = '没有可播放的 PDF 或图片文件。'
+  playbackError.value = () => t('noPlayableFiles')
   syncRemoteState()
   return false
 }
@@ -369,7 +372,7 @@ async function nextPage() {
     await loadForward(itemIndex.value + 1)
   } catch (error) {
     loading.value = false
-    errorMessage.value = error instanceof Error ? error.message : String(error)
+    playbackError.value = () => error instanceof Error ? error.message : String(error)
     scheduleNext()
   }
 }
@@ -395,7 +398,7 @@ async function previousPage() {
     await loadBackward(previousIndex)
   } catch (error) {
     loading.value = false
-    errorMessage.value = error instanceof Error ? error.message : String(error)
+    playbackError.value = () => error instanceof Error ? error.message : String(error)
     syncRemoteState()
   }
 }
@@ -426,7 +429,7 @@ async function rotate(direction: number) {
   try {
     await renderPage()
   } catch (error) {
-    errorMessage.value = error instanceof Error ? error.message : String(error)
+    playbackError.value = () => error instanceof Error ? error.message : String(error)
     syncRemoteState()
   } finally {
     loading.value = false
@@ -490,6 +493,10 @@ function handleRemoteCommand(command: PlaybackCommand | null | undefined) {
   }
 }
 
+watch(language, () => {
+  if (errorMessage.value) syncRemoteState()
+})
+
 watch(controlsVisible, () => {
   void renderPage()
 })
@@ -510,7 +517,7 @@ onMounted(async () => {
     repeatMode.value = settings?.repeatMode === 'once' ? 'once' : 'loop'
     rawPlaylist.value = (items ?? []).filter(item => item.enabled)
     if (!rawPlaylist.value.length) {
-      errorMessage.value = '播放列表中没有启用的文件。请返回主窗口启用文件。'
+      playbackError.value = () => t('noEnabledFiles')
       loading.value = false
       syncRemoteState()
       return
@@ -518,7 +525,7 @@ onMounted(async () => {
     playlist.value = buildRoundQueue(rawPlaylist.value)
     await loadForward(0)
   } catch (error) {
-    errorMessage.value = error instanceof Error ? error.message : String(error)
+    playbackError.value = () => error instanceof Error ? error.message : String(error)
     loading.value = false
     syncRemoteState()
   }
@@ -552,17 +559,17 @@ onBeforeUnmount(() => {
       <img
         v-if="isCurrentImage && imageUrl"
         :src="imageUrl"
-        :alt="currentItem?.name ?? '图片播放'"
+        :alt="currentItem?.name ?? t('imagePlayback')"
         class="playback-image"
         :style="imageStyle"
       />
       <canvas v-else ref="canvas" class="playback-canvas"></canvas>
-      <div v-if="loading" class="playback-loading">正在加载 / 渲染…</div>
+      <div v-if="loading" class="playback-loading">{{ t('loadingPlayback') }}</div>
       <div v-if="errorMessage" class="playback-error">{{ errorMessage }}</div>
     </div>
 
     <transition name="controls-fade">
-      <nav v-if="!isRemoteMode && controlsVisible" class="playback-pill" aria-label="播放控制">
+      <nav v-if="!isRemoteMode && controlsVisible" class="playback-pill" :aria-label="t('playbackControls')">
         <div class="playback-progress-track">
           <div class="playback-progress-bar" :style="{ width: `${progressPercent}%` }"></div>
         </div>
@@ -573,36 +580,41 @@ onBeforeUnmount(() => {
             <span>
               {{
                 currentItem
-                  ? `文件 ${itemIndex + 1}/${playlist.length} · ${isCurrentImage ? '图片' : `第 ${pageNumber} / ${totalPages} 页`} · ${playMode === 'random' ? '随机' : '顺序'} · ${repeatMode === 'once' ? '单次' : '循环'}`
+                  ? [
+                      t('filePosition', { current: itemIndex + 1, total: playlist.length }),
+                      isCurrentImage ? t('image') : t('pagePosition', { current: pageNumber, total: totalPages }),
+                      t(playMode === 'random' ? 'random' : 'sequential'),
+                      t(repeatMode === 'once' ? 'once' : 'loop')
+                    ].join(' · ')
                   : errorMessage
               }}
             </span>
             <span v-if="currentItem" class="playback-countdown-pill">
-              {{ paused ? '已暂停' : `${secondsUntilAdvance}s 后切换` }}
+              {{ paused ? t('paused') : t('countdown', { seconds: secondsUntilAdvance }) }}
             </span>
           </div>
         </div>
 
         <div class="playback-buttons">
           <label class="fit-mode-control">
-            <span>显示</span>
-            <select v-model="fitMode" aria-label="页面显示模式" @change="renderPage">
-              <option value="fit">自适应（完整）</option>
-              <option value="fill">铺满全屏</option>
-              <option value="stretch">拉伸铺满</option>
-              <option value="width">适应宽度</option>
-              <option value="height">适应高度</option>
+            <span>{{ t('display') }}</span>
+            <select v-model="fitMode" :aria-label="t('fitMode')" @change="renderPage">
+              <option value="fit">{{ t('fit') }}</option>
+              <option value="fill">{{ t('fill') }}</option>
+              <option value="stretch">{{ t('stretch') }}</option>
+              <option value="width">{{ t('fitWidth') }}</option>
+              <option value="height">{{ t('fitHeight') }}</option>
             </select>
           </label>
 
-          <button title="上一页 / 上一张 (← / PageUp)" @click="previousPage">
+          <button :title="t('previousMedia') + ' (← / PageUp)'" @click="previousPage">
             <svg viewBox="0 0 24 24" aria-hidden="true">
               <path d="m15 18-6-6 6-6" />
             </svg>
-            上一页
+            {{ t('previous') }}
           </button>
 
-          <button class="playback-primary" title="暂停 / 继续 (Space)" @click="togglePause">
+          <button class="playback-primary" :title="t('pauseResume') + ' (Space)'" @click="togglePause">
             <svg v-if="paused" viewBox="0 0 24 24" aria-hidden="true">
               <polygon points="7 5 19 12 7 19 7 5" fill="currentColor" stroke="none" />
             </svg>
@@ -610,31 +622,31 @@ onBeforeUnmount(() => {
               <rect x="6" y="5" width="4" height="14" rx="1" fill="currentColor" stroke="none" />
               <rect x="14" y="5" width="4" height="14" rx="1" fill="currentColor" stroke="none" />
             </svg>
-            {{ paused ? '继续' : '暂停' }}
+            {{ paused ? t('resume') : t('pause') }}
           </button>
 
-          <button title="下一页 / 下一张 (→ / PageDown)" @click="nextPage">
-            下一页
+          <button :title="t('nextMedia') + ' (→ / PageDown)'" @click="nextPage">
+            {{ t('next') }}
             <svg viewBox="0 0 24 24" aria-hidden="true">
               <path d="m9 18 6-6-6-6" />
             </svg>
           </button>
 
-          <button title="逆时针旋转 90°" aria-label="左旋转 90°" @click="rotate(-90)">
+          <button :title="t('counterclockwise90')" :aria-label="t('rotateLeft90')" @click="rotate(-90)">
             <svg viewBox="0 0 24 24" aria-hidden="true">
               <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
               <path d="M3 3v5h5" />
             </svg>
           </button>
 
-          <button title="顺时针旋转 90° (R)" aria-label="右旋转 90°" @click="rotate(90)">
+          <button :title="t('clockwiseRotate90') + ' (R)'" :aria-label="t('rotateRight90')" @click="rotate(90)">
             <svg viewBox="0 0 24 24" aria-hidden="true">
               <path d="M21 12a9 9 0 1 1-3-6.7L21 8" />
               <path d="M21 3v5h-5" />
             </svg>
           </button>
 
-          <button class="playback-exit" title="退出播放 (Esc)" @click="ClosePlaybackWindow">退出</button>
+          <button class="playback-exit" :title="t('exitPlayback') + ' (Esc)'" @click="ClosePlaybackWindow">{{ t('exit') }}</button>
         </div>
       </nav>
     </transition>

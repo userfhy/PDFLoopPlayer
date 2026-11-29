@@ -1,0 +1,221 @@
+[English](README.md) | [简体中文](README.zh-CN.md)
+
+# PDFLoopPlayer
+
+PDFLoopPlayer 是一款面向桌面的本地文档播放工具，可管理并循环播放 PDF 和常见图片。支持多文件播放列表、定时翻页、页面旋转，以及在当前屏幕或指定显示器全屏播放。源文件保留在原始位置；应用只在本地保存文件路径和播放设置。
+
+作者：[userfhy](https://github.com/userfhy) · [GitHub 仓库](https://github.com/userfhy/PDFLoopPlayer) · [MIT 开源协议](LICENSE)
+
+## 功能
+
+### 文件播放列表
+
+- 使用 Windows 原生文件选择框一次添加多个 PDF 或图片，也可直接从资源管理器将文件拖入主窗口。支持 PDF、PNG、JPG/JPEG、WebP、BMP、GIF、SVG 和 AVIF。
+- 选择文件夹并扫描其第一层支持的媒体文件（不递归子文件夹）。
+- 启用或停用列表项目，调整项目顺序；从列表移除不会删除硬盘上的原始文件。
+- 支持两种自动播放计时方式：每页停留指定秒数，或让整个 PDF 在指定时长内播放完毕。
+- 查看 PDF 或图片预览；PDF 可切换页面，二者均可在预览时旋转。列表中的旋转角度可保存并应用到播放。
+
+### 全屏播放
+
+- 在当前主屏幕全屏播放。
+- 选择系统检测到的显示器，在对应屏幕打开独立播放窗口，适用于第二屏/投影。
+- 播放期间可切换页面显示模式：自适应、铺满（可能裁切）、拉伸铺满（可能变形）、适合宽度、适合高度。
+- 播放时支持旋转 PDF 页面；鼠标移动可显示播放控制栏。
+- 键盘快捷键：`←` / `PageUp` 上一页，`→` / `PageDown` 下一页，`Space` 暂停/继续，`R` 顺时针旋转，`Esc` 退出播放窗口。
+
+### 系统托盘与窗口
+
+- 主窗口可正常最小化到任务栏。
+- 点击窗口关闭按钮时，应用保持运行并隐藏到系统托盘，不会直接退出。
+- 点击托盘图标可显示/隐藏主窗口；右键托盘图标可打开菜单。
+- 托盘菜单提供“显示主窗口”“开始播放”“最小化窗口”“隐藏到托盘”和“退出 PDFLoopPlayer”。“开始播放”会在主屏启动播放；要结束进程，请选择“退出 PDFLoopPlayer”。
+
+### 外观与本地数据
+
+- 使用主窗口顶部的语言下拉菜单，在简体中文和 English 之间切换。默认使用简体中文，语言选择会在重启后保留。
+- 默认使用亮色主题，可在主界面切换主题；选择保存在本机浏览器存储中。
+- 播放列表和播放参数保存在 SQLite 数据库中。
+- PDF 和图片均通过本地文件路径读取，不会上传到网络或复制进应用数据库。
+
+## 环境要求
+
+- Windows 10/11 x64
+- Go 1.27 或更高版本
+- Node.js（建议使用满足当前依赖要求的最新 LTS）和 npm
+- Microsoft Edge WebView2 Runtime
+- Wails v3 CLI 3.1.0
+- Vite+ CLI（项目通过 `vite-plus` 管理 Vite、构建、检查等前端工具）
+
+## 开发环境准备
+
+安装 Wails CLI：
+
+```powershell
+go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0
+wails3 doctor
+```
+
+安装 Go 与前端依赖：
+
+```powershell
+go mod tidy
+cd frontend
+npm install
+cd ..
+```
+
+如本机尚未安装项目使用的 Vite+ CLI，可按 Vite+ 官方安装方式安装。项目依赖已在 `frontend/package.json` 中声明。
+
+## 开发运行
+
+在项目根目录执行：
+
+```powershell
+wails3 dev
+```
+
+开发模式会启动前端开发服务器、生成 Wails 绑定并构建/运行 Windows 桌面应用。首次运行需要安装 Go/npm 依赖；若 WebView2 Runtime 尚未安装，请先安装运行时。
+
+仅开发前端时：
+
+```powershell
+cd frontend
+npm run dev
+```
+
+## GitHub Actions 发布
+
+程序版本统一记录在仓库根目录的 `VERSION` 文件中，前端页脚会自动显示该版本。发布前先将 `VERSION` 更新为新的稳定三段版本号（例如 `1.2.3`）并提交；工作流会直接读取它，不需要在运行时再次输入版本号。
+
+仓库的 `.github/workflows/release.yml` 仅由 GitHub Actions 页面中的 **Run workflow** 手动触发，不会在 push 或 PR 时自动发布。工作流会自动生成并更新 GitHub Release changelog，构建 Windows x64 NSIS 用户级安装包，并以 `v` 加 `VERSION` 的值创建或更新 Release（例如 `v1.2.3`）。安装包命名为 `pdfloopplayer-版本号-amd64-installer.exe`，例如 `pdfloopplayer-0.0.1-amd64-installer.exe`。相同版本号可用于发布新程序：重复运行工作流会将同名版本标签移到本次运行的提交，并覆盖对应 Release 的安装包和更新 changelog。GitHub 仓库需允许 Actions 使用 `contents: write` 权限发布 Release。
+
+## 构建与检查
+
+在项目根目录构建 Windows 应用：
+
+```powershell
+wails3 build
+```
+
+开发构建可运行：
+
+```powershell
+wails3 build DEV=true
+```
+
+检查前端：
+
+```powershell
+cd frontend
+npm run build
+vp check --no-fmt
+```
+
+运行 Go 测试：
+
+```powershell
+go test ./...
+```
+
+Windows 可执行文件通常输出到 `bin/`。最终分发前应在目标 Windows 机器上验证托盘图标、关闭到托盘、退出菜单、PDF 解码以及多显示器行为。
+
+## 项目结构
+
+```text
+.
+├── main.go                 # Wails 应用、主窗口和系统托盘初始化
+├── appservice.go           # PDF 文件、SQLite 设置、显示器与播放窗口服务
+├── build/                  # Wails 构建配置、平台资源和应用图标
+├── frontend/
+│   ├── src/App.vue         # 播放列表与 PDF 预览界面
+│   ├── src/Playback.vue    # 全屏/多屏播放界面
+│   ├── src/style.css       # 主界面和播放界面样式
+│   └── bindings/           # Wails 生成的 TypeScript 绑定
+├── Taskfile.yml            # Wails 构建任务入口
+├── go.mod                  # Go 模块与依赖
+└── README.md
+```
+
+## 数据与隐私
+
+Windows 用户配置目录下的数据库：
+
+```text
+%APPDATA%\PDFLoopPlayer\pdf-loop-player.db
+```
+
+数据库仅保存播放列表记录（包括 PDF 路径、启用状态、排序和时长设置），不会保存 PDF 文件内容。移除列表记录或卸载应用不会删除原始 PDF。若 PDF 被移动或删除，列表记录仍会保留；请重新选择文件或将其从列表移除。
+
+主题偏好由前端保存在当前 Windows 用户的 WebView2 网站数据中。清除 WebView2 应用数据会重置主题偏好，但不会影响 SQLite 播放列表数据库。
+
+## 使用提示与限制
+
+- 文件夹扫描仅扫描所选目录的第一层，不会搜索子目录。
+- 相同文件路径不会重复加入播放列表；拖入时仅接受支持的 PDF 和图片格式。
+- 第二屏播放依赖 Windows 正确识别显示器；连接或断开显示器后，可在主界面刷新屏幕列表。
+- 托盘图标可能被 Windows 收纳在任务栏“隐藏的图标”区域。
+- 若选择关闭窗口后退出应用，请通过托盘菜单选择“退出 PDFLoopPlayer”。
+- 项目当前目标平台为 Windows 桌面，不包含 Android 或 iOS 版本。
+
+## Windows NSIS 安装包
+
+### 准备 NSIS
+
+项目的 Windows 打包任务会在构建前检查 NSIS 命令行编译器 `makensis`。尚未安装时，可运行 `winget install -e --id NSIS.NSIS`；没有 winget 时，可从 NSIS 官网下载安装。安装后重新打开 PowerShell，运行 `Get-Command makensis -CommandType Application` 检查是否已在 `PATH` 中。
+
+若已安装但仍找不到，可以将 NSIS 目录加到**当前 PowerShell 会话**的 `PATH`，再从同一个窗口打包：
+
+```powershell
+$nsis = @("${env:ProgramFiles(x86)}\NSIS", "$env:ProgramFiles\NSIS") |
+    Where-Object { Test-Path -LiteralPath (Join-Path $_ 'makensis.exe') } |
+    Select-Object -First 1
+if (-not $nsis) { throw '找不到 makensis.exe，请确认 NSIS 的实际安装目录。' }
+$env:Path = "$nsis;$env:Path"
+Get-Command makensis -CommandType Application
+```
+
+如果装在自定义位置，把上面的候选目录换成实际安装目录。若要在每次启动终端时都生效，将该目录加入 Windows 用户环境变量 `Path`。
+
+### 生成安装包
+
+在项目根目录运行：
+
+```powershell
+wails3 package GOOS=windows
+```
+
+默认使用 NSIS，安装包采用 LZMA 固实压缩以减小体积（32 MB 字典）。任务会构建应用、生成 WebView2 安装引导程序，再编译安装包。默认按“所有用户”安装，安装时可能需要管理员权限。安装包输出到 `bin/`，本地构建文件名形如 `pdfloopplayer-amd64-installer.exe`；手动触发 GitHub Actions Release 后，发布文件名包含程序版本号，例如 `pdfloopplayer-0.0.1-amd64-installer.exe`。
+
+如需免管理员权限、仅安装到当前用户目录：
+
+```powershell
+wails3 task windows:package INSTALL_SCOPE=user
+```
+
+该模式安装到 `%LOCALAPPDATA%\Programs\PDFLoopPlayer`。安装程序会创建开始菜单和桌面快捷方式；卸载程序可通过 Windows“已安装的应用”移除。若系统缺少 WebView2 Runtime，安装引导会处理运行时安装。
+
+### 修改 NSIS 安装器
+
+安装脚本位于 `build/windows/nsis/project.nsi`。可在此调整安装界面、快捷方式、默认安装位置或许可页面。产品名称、版本和发行信息由 `build/config.yml` 与 `build/windows/info.json` 提供。修改后再次运行 `wails3 package GOOS=windows`。
+
+## 程序图标
+
+统一图标源为 `build/appicon.svg`。已移除 SVG 元数据并压缩路径数据，源文件约从 1 MB 减至 0.5 MB；配套的 `build/appicon.png` 是 1024×1024 的 8 位 PNG。程序窗口、NSIS 安装器、托盘、界面品牌和 favicon 均使用这套图标；Windows ICO 包含 16–256 像素，托盘会自动选择匹配的尺寸。macOS 与 Linux 的打包图标也由同一源文件生成。
+
+更新 SVG 后，在项目根目录运行：
+
+```powershell
+magick -background none build/appicon.svg -resize 1024x1024 -depth 8 -strip -define png:compression-level=9 build/appicon.png
+wails3 generate icons -input build/appicon.png -sizes 256,128,64,48,40,32,28,24,20,16 -windowsfilename build/windows/icon.ico -macfilename build/darwin/icons.icns
+Copy-Item build/windows/icon.ico build/windows/tray.ico -Force
+Copy-Item build/darwin/icons.icns build/darwin/dmg-file-icon.icns -Force
+Copy-Item build/appicon.png build/darwin/dmg-file-icon.png -Force
+Copy-Item build/appicon.png frontend/public/appicon.png -Force
+```
+
+Windows 可执行文件和 NSIS 安装器都使用 `build/windows/icon.ico`。macOS 的 Icon Composer 图层位于 `build/appicon.icon/Assets/wails_icon_vector.svg`，与主 SVG 同步；重新构建时由 Wails 更新 Apple 资源目录。
+
+## 开源协议
+
+本项目以 MIT License 开源，详见 [LICENSE](LICENSE)。

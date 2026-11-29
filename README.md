@@ -1,59 +1,62 @@
+[English](README.md) | [简体中文](README.zh-CN.md)
+
 # PDFLoopPlayer
 
-PDFLoopPlayer 是一款面向 Windows 桌面、用于在本机管理并循环播放 PDF 的轻量工具。支持多文件播放列表、定时翻页、页面旋转，以及在当前屏幕或指定显示器全屏播放。PDF 文件保留在原始位置；应用只在本地保存文件路径和播放设置。
+PDFLoopPlayer is a lightweight Windows desktop app for managing and presenting local PDFs and common image files. Build a playlist, configure automatic playback, rotate pages, and present full-screen on your main display or another connected screen. Your source files stay where they are; the app stores only local paths and playback settings.
 
-作者：[userfhy](https://github.com/userfhy) · [GitHub 仓库](https://github.com/userfhy/PDFLoopPlayer) · [MIT 开源协议](LICENSE)
+[Author: userfhy](https://github.com/userfhy) · [GitHub repository](https://github.com/userfhy/PDFLoopPlayer) · [MIT License](LICENSE)
 
-## 功能
+## Features
 
-### PDF 播放列表
+### Playlist and previews
 
-- 使用 Windows 原生文件选择框一次添加多个 PDF。
-- 选择文件夹并扫描其第一层 PDF 文件（不递归子文件夹）。
-- 启用或停用列表项目，调整项目顺序；从列表移除不会删除原始 PDF。
-- 支持两种自动播放计时方式：每页停留指定秒数，或让整个 PDF 在指定时长内播放完毕。
-- 查看 PDF 预览、切换页面，并在预览时旋转页面。
+- Add multiple files with the native Windows picker, or drag files from File Explorer into the main window.
+- Supported formats: PDF, PNG, JPG/JPEG, WebP, BMP, GIF, SVG, and AVIF.
+- Scan the top level of a selected folder for supported media files (subfolders are not scanned).
+- Enable or disable playlist items, drag to reorder, and remove entries without deleting the original files.
+- Preview PDFs and images. Navigate PDF pages and rotate either kind of media.
+- Save a rotation setting for each playlist item.
 
-### 全屏播放
+### Full-screen playback
 
-- 在当前主屏幕全屏播放。
-- 选择系统检测到的显示器，在对应屏幕打开独立播放窗口，适用于第二屏/投影。
-- 播放期间可切换页面显示模式：自适应、铺满（可能裁切）、拉伸铺满（可能变形）、适合宽度、适合高度。
-- 播放时支持旋转 PDF 页面；鼠标移动可显示播放控制栏。
-- 键盘快捷键：`←` / `PageUp` 上一页，`→` / `PageDown` 下一页，`Space` 暂停/继续，`R` 顺时针旋转，`Esc` 退出播放窗口。
+- Start full-screen playback on the primary display or open a separate playback window on a selected display, including a second monitor or projector.
+- Choose a display mode: fit, fill (may crop), stretch to fill (may distort), fit width, or fit height.
+- Configure automatic playback by setting a duration per page or a total duration for each PDF.
+- Rotate pages during playback. Move the mouse to reveal the playback controls.
+- Keyboard shortcuts: `Left` / `PageUp` for previous page, `Right` / `PageDown` for next page, `Space` to pause or resume, `R` to rotate clockwise, and `Esc` to close the playback window.
 
-### 系统托盘与窗口
+### Window and system tray
 
-- 主窗口可正常最小化到任务栏。
-- 点击窗口关闭按钮时，应用保持运行并隐藏到系统托盘，不会直接退出。
-- 点击托盘图标可显示/隐藏主窗口；右键托盘图标可打开菜单。
-- 托盘菜单提供“显示主窗口”“最小化窗口”“隐藏到托盘”和“退出 PDFLoopPlayer”。要结束进程，请选择“退出 PDFLoopPlayer”。
+- Minimize the main window to the taskbar. Closing it hides the app in the system tray instead of exiting.
+- Click the tray icon to show or hide the main window; right-click it to open the tray menu.
+- Tray menu options include **Show Main Window**, **Start Playback** (on the primary display), **Minimize Window**, **Hide to Tray**, and **Quit PDFLoopPlayer**. Choose **Quit PDFLoopPlayer** to exit the app.
 
-### 外观与本地数据
+### Appearance and local storage
 
-- 默认使用亮色主题，可在主界面切换主题；选择保存在本机浏览器存储中。
-- 播放列表和播放参数保存在 SQLite 数据库中。
-- PDF 通过本地文件路径读取，不会上传到网络或复制进应用数据库。
+- Use the language selector at the top of the main window to switch between Simplified Chinese and English. Simplified Chinese is the default, and your choice is saved across restarts.
+- Light theme is enabled by default; switch themes in the main window. The preference is stored locally in WebView2 site data.
+- Playlist entries and playback settings are stored in a local SQLite database.
+- PDFs and images are read from their original local paths. They are not uploaded or copied into the app database.
 
-## 环境要求
+## Requirements
 
-- Windows 10/11 x64
-- Go 1.27 或更高版本
-- Node.js（建议使用满足当前依赖要求的最新 LTS）和 npm
+- Windows 10/11, x64
+- Go 1.27 or later
+- Node.js and npm (use a version compatible with the frontend dependencies)
 - Microsoft Edge WebView2 Runtime
 - Wails v3 CLI 3.1.0
-- Vite+ CLI（项目通过 `vite-plus` 管理 Vite、构建、检查等前端工具）
+- Vite+ CLI; frontend tooling is managed by the `vite-plus` package
 
-## 开发环境准备
+## Development setup
 
-安装 Wails CLI：
+Install the Wails CLI and check the development environment:
 
 ```powershell
 go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0
 wails3 doctor
 ```
 
-安装 Go 与前端依赖：
+Install Go and frontend dependencies from the repository root:
 
 ```powershell
 go mod tidy
@@ -62,45 +65,40 @@ npm install
 cd ..
 ```
 
-如本机尚未安装项目使用的 Vite+ CLI，可按 Vite+ 官方安装方式安装。项目依赖已在 `frontend/package.json` 中声明。
+If Vite+ is not available on your machine, install it using the official Vite+ instructions. The project declares its frontend dependencies in `frontend/package.json`.
 
-## 开发运行
+## Run in development
 
-在项目根目录执行：
+From the repository root:
 
 ```powershell
 wails3 dev
 ```
 
-开发模式会启动前端开发服务器、生成 Wails 绑定并构建/运行 Windows 桌面应用。首次运行需要安装 Go/npm 依赖；若 WebView2 Runtime 尚未安装，请先安装运行时。
+Development mode starts the frontend development server, generates Wails bindings, and builds/runs the Windows desktop app. Install the WebView2 Runtime if it is not already present.
 
-仅开发前端时：
+To run only the frontend:
 
 ```powershell
 cd frontend
 npm run dev
 ```
 
-## GitHub Actions 发布
+## Build and checks
 
-程序版本统一记录在仓库根目录的 `VERSION` 文件中，前端页脚会自动显示该版本。发布前先将 `VERSION` 更新为新的稳定三段版本号（例如 `1.2.3`）并提交；工作流会直接读取它，不需要在运行时再次输入版本号。
-
-仓库的 `.github/workflows/release.yml` 仅由 GitHub Actions 页面中的 **Run workflow** 手动触发，不会在 push 或 PR 时自动发布。工作流会自动生成并更新 GitHub Release changelog，构建 Windows x64 NSIS 用户级安装包，并以 `v` 加 `VERSION` 的值创建 Release（例如 `v1.2.3`）。同一版本、同一提交可重复运行；安装包会在对应 Release 中覆盖更新。若同名标签已指向其他提交，工作流会停止，请先更新 `VERSION` 并提交。GitHub 仓库需允许 Actions 使用 `contents: write` 权限发布 Release。
-## 构建与检查
-
-在项目根目录构建 Windows 应用：
+Build the Windows application from the repository root:
 
 ```powershell
 wails3 build
 ```
 
-开发构建可运行：
+For a development build:
 
 ```powershell
 wails3 build DEV=true
 ```
 
-检查前端：
+Build and check the frontend:
 
 ```powershell
 cd frontend
@@ -108,97 +106,97 @@ npm run build
 vp check --no-fmt
 ```
 
-运行 Go 测试：
+Run Go tests:
 
 ```powershell
 go test ./...
 ```
 
-Windows 可执行文件通常输出到 `bin/`。最终分发前应在目标 Windows 机器上验证托盘图标、关闭到托盘、退出菜单、PDF 解码以及多显示器行为。
+Windows executables are typically written to `bin/`. Before distributing a build, verify the tray icon, hide-to-tray behavior, quit action, PDF rendering, and multi-monitor playback on a Windows machine.
 
-## 项目结构
+## GitHub Actions release
 
-```text
-.
-├── main.go                 # Wails 应用、主窗口和系统托盘初始化
-├── appservice.go           # PDF 文件、SQLite 设置、显示器与播放窗口服务
-├── build/                  # Wails 构建配置、平台资源和应用图标
-├── frontend/
-│   ├── src/App.vue         # 播放列表与 PDF 预览界面
-│   ├── src/Playback.vue    # 全屏/多屏播放界面
-│   ├── src/style.css       # 主界面和播放界面样式
-│   └── bindings/           # Wails 生成的 TypeScript 绑定
-├── Taskfile.yml            # Wails 构建任务入口
-├── go.mod                  # Go 模块与依赖
-└── README.md
-```
+The application version is stored in the root `VERSION` file and is also shown in the app footer. Before releasing, update `VERSION` to the desired stable three-part version (for example, `1.2.3`) and commit the change. The workflow reads the version automatically; no version input is required when starting the run.
 
-## 数据与隐私
+The workflow at `.github/workflows/release.yml` is triggered manually with **Run workflow** in GitHub Actions. It does not publish on pushes or pull requests. It generates/updates the GitHub Release notes, builds a Windows x64 per-user NSIS installer, and creates or updates the release `v<version>` (for example, `v1.2.3`). The installer is named `pdfloopplayer-<version>-amd64-installer.exe`, such as `pdfloopplayer-0.0.1-amd64-installer.exe`.
 
-Windows 用户配置目录下的数据库：
+You can rerun the workflow with the same version to publish a newer build: it moves the matching version tag to the commit being built and replaces the installer asset and release notes. The repository must allow GitHub Actions to write contents (`contents: write`).
+
+## Data and privacy
+
+The SQLite database is stored under the current Windows user's application data directory:
 
 ```text
 %APPDATA%\PDFLoopPlayer\pdf-loop-player.db
 ```
 
-数据库仅保存播放列表记录（包括 PDF 路径、启用状态、排序和时长设置），不会保存 PDF 文件内容。移除列表记录或卸载应用不会删除原始 PDF。若 PDF 被移动或删除，列表记录仍会保留；请重新选择文件或将其从列表移除。
+It stores playlist metadata, such as file paths, enabled state, sort order, and timing settings—not the contents of the source files. Removing an item or uninstalling the app does not delete the original file. If a source file is moved or deleted, its playlist entry remains until you select the file again or remove the entry.
 
-主题偏好由前端保存在当前 Windows 用户的 WebView2 网站数据中。清除 WebView2 应用数据会重置主题偏好，但不会影响 SQLite 播放列表数据库。
+The theme preference is stored in the current user's WebView2 site data. Clearing that data resets the theme preference but does not affect the SQLite playlist database.
 
-## 使用提示与限制
+## Usage notes and limitations
 
-- 文件夹扫描仅扫描所选目录的第一层，不会搜索子目录。
-- 相同文件路径不会重复加入播放列表。
-- 第二屏播放依赖 Windows 正确识别显示器；连接或断开显示器后，可在主界面刷新屏幕列表。
-- 托盘图标可能被 Windows 收纳在任务栏“隐藏的图标”区域。
-- 若选择关闭窗口后退出应用，请通过托盘菜单选择“退出 PDFLoopPlayer”。
-- 项目当前目标平台为 Windows 桌面，不包含 Android 或 iOS 版本。
-## Windows NSIS 安装包
+- Folder scans cover only the selected folder's top level; subfolders are not searched.
+- The same file path is not added to the playlist more than once. Drag-and-drop accepts only the supported PDF and image formats.
+- Secondary-display playback depends on Windows detecting the displays correctly. Refresh the display list after connecting or disconnecting a monitor.
+- Windows may place the tray icon in the taskbar's hidden-icons area.
+- Use **Quit PDFLoopPlayer** in the tray menu to exit the app; closing the main window only hides it.
+- The current target is Windows desktop. Android and iOS are not supported.
 
-### 准备 NSIS
+## Windows NSIS installer
 
-项目的 Windows 打包任务会在构建前检查 NSIS 命令行编译器 `makensis`。尚未安装时，可运行 `winget install -e --id NSIS.NSIS`；没有 winget 时，可从 NSIS 官网下载安装。安装后重新打开 PowerShell，运行 `Get-Command makensis -CommandType Application` 检查是否已在 `PATH` 中。
+### Install NSIS
 
-若已安装但仍找不到，可以将 NSIS 目录加到**当前 PowerShell 会话**的 `PATH`，再从同一个窗口打包：
+The Windows packaging task checks for the NSIS command-line compiler, `makensis`. If it is not installed, use:
+
+```powershell
+winget install -e --id NSIS.NSIS
+```
+
+Alternatively, install NSIS from its official website. Reopen PowerShell and verify that `makensis` is on `PATH`:
+
+```powershell
+Get-Command makensis -CommandType Application
+```
+
+If NSIS is installed but not on `PATH`, add its installation folder to the current PowerShell session:
 
 ```powershell
 $nsis = @("${env:ProgramFiles(x86)}\NSIS", "$env:ProgramFiles\NSIS") |
     Where-Object { Test-Path -LiteralPath (Join-Path $_ 'makensis.exe') } |
     Select-Object -First 1
-if (-not $nsis) { throw '找不到 makensis.exe，请确认 NSIS 的实际安装目录。' }
+if (-not $nsis) { throw 'Could not find makensis.exe. Check the NSIS installation folder.' }
 $env:Path = "$nsis;$env:Path"
 Get-Command makensis -CommandType Application
 ```
 
-如果装在自定义位置，把上面的候选目录换成实际安装目录。若要在每次启动终端时都生效，将该目录加入 Windows 用户环境变量 `Path`。
+If NSIS is installed in a custom location, replace the candidate paths above. To make the change permanent, add the installation folder to the Windows user `Path` environment variable.
 
-### 生成安装包
+### Build an installer
 
-在项目根目录运行：
+From the repository root:
 
 ```powershell
 wails3 package GOOS=windows
 ```
 
-默认使用 NSIS，安装包采用 LZMA 固实压缩以减小体积（32 MB 字典）。任务会构建应用、生成 WebView2 安装引导程序，再编译安装包。默认按“所有用户”安装，安装时可能需要管理员权限。安装包输出到 `bin/`，本地构建文件名形如 `pdfloopplayer-amd64-installer.exe`；手动触发 GitHub Actions Release 后，发布文件名包含程序版本号，例如 `pdfloopplayer-0.0.1-amd64-installer.exe`。
+The package task builds the app, generates the WebView2 bootstrapper, and compiles the NSIS installer. The installer uses solid LZMA compression with a 32 MB dictionary to reduce its size. The default scope is per-machine and may require administrator permission. The local output is written to `bin/` as `pdfloopplayer-amd64-installer.exe`.
 
-如需免管理员权限、仅安装到当前用户目录：
+For a per-user installation that does not require administrator permission:
 
 ```powershell
 wails3 task windows:package INSTALL_SCOPE=user
 ```
 
-该模式安装到 `%LOCALAPPDATA%\Programs\PDFLoopPlayer`。安装程序会创建开始菜单和桌面快捷方式；卸载程序可通过 Windows“已安装的应用”移除。若系统缺少 WebView2 Runtime，安装引导会处理运行时安装。
+This installs to `%LOCALAPPDATA%\Programs\PDFLoopPlayer`. The installer creates Start Menu and desktop shortcuts. Uninstall the app through Windows **Installed apps**. If the WebView2 Runtime is missing, the bootstrapper handles its installation.
 
-### 修改 NSIS 安装器
+The NSIS script is `build/windows/nsis/project.nsi`. Product metadata and build information are configured in `build/config.yml` and `build/windows/info.json`.
 
-安装脚本位于 `build/windows/nsis/project.nsi`。可在此调整安装界面、快捷方式、默认安装位置或许可页面。产品名称、版本和发行信息由 `build/config.yml` 与 `build/windows/info.json` 提供。修改后再次运行 `wails3 package GOOS=windows`。
+## Application icons
 
-## 程序图标
+The shared icon source is `build/appicon.svg`; the matching `build/appicon.png` is a 1024 × 1024 8-bit PNG. The window, NSIS installer, tray, in-app branding, and favicon use the same icon family. The Windows ICO contains sizes from 16 to 256 pixels, allowing the tray to select an appropriate size.
 
-统一图标源为 `build/appicon.svg`。已移除 SVG 元数据并压缩路径数据，源文件约从 1 MB 减至 0.5 MB；配套的 `build/appicon.png` 是 1024×1024 的 8 位 PNG。程序窗口、NSIS 安装器、托盘、界面品牌和 favicon 均使用这套图标；Windows ICO 包含 16–256 像素，托盘会自动选择匹配的尺寸。macOS 与 Linux 的打包图标也由同一源文件生成。
-
-更新 SVG 后，在项目根目录运行：
+After editing the SVG, regenerate the icon assets from the repository root:
 
 ```powershell
 magick -background none build/appicon.svg -resize 1024x1024 -depth 8 -strip -define png:compression-level=9 build/appicon.png
@@ -209,8 +207,8 @@ Copy-Item build/appicon.png build/darwin/dmg-file-icon.png -Force
 Copy-Item build/appicon.png frontend/public/appicon.png -Force
 ```
 
-Windows 可执行文件和 NSIS 安装器都使用 `build/windows/icon.ico`。macOS 的 Icon Composer 图层位于 `build/appicon.icon/Assets/wails_icon_vector.svg`，与主 SVG 同步；重新构建时由 Wails 更新 Apple 资源目录。
+The macOS Icon Composer layer is at `build/appicon.icon/Assets/wails_icon_vector.svg`. macOS and Linux packaging assets are also generated from the shared icon source.
 
-## 开源协议
+## License
 
-本项目以 MIT License 开源，详见 [LICENSE](LICENSE)。
+This project is licensed under the MIT License. See [LICENSE](LICENSE).

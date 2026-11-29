@@ -227,6 +227,48 @@ button:disabled {
   gap: 8px;
 }
 
+.language-control {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+}
+
+.language-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  height: 34px;
+  padding: 0 9px;
+  border: 1px solid var(--border-default);
+  border-right: 0;
+  border-radius: 7px 0 0 7px;
+  background: var(--bg-surface-subtle);
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.language-toggle:hover:not(:disabled) {
+  background: var(--bg-surface-hover);
+}
+
+.language-toggle .is-active {
+  color: var(--accent);
+}
+
+.language-mark-divider {
+  color: var(--text-muted);
+  font-weight: 400;
+}
+
+.language-select {
+  flex: none;
+  border-radius: 0 7px 7px 0;
+}
+
 .stats-pill {
   display: inline-flex;
   align-items: center;
@@ -1548,6 +1590,10 @@ button:disabled {
   .workspace {
     padding-left: 14px;
     padding-right: 14px;
+  }
+
+  .topbar .status-chip {
+    display: none;
   }
 
   .playback-pill {

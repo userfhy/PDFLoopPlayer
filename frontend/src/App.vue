@@ -28,6 +28,8 @@ import {
   mimeTypeForFilename,
   type FitMode
 } from './media'
+import { changeLanguage, isLanguage, language, t } from './i18n'
+import type { MessageKey } from './messages'
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = workerSrc
 const appVersion = __APP_VERSION__
@@ -36,7 +38,7 @@ const items = ref<PDFItem[]>([])
 const loading = ref(false)
 const errorMessage = ref('')
 const successMessage = ref('')
-const saveHint = ref('')
+const saveHint = ref<MessageKey | ''>('')
 const isSaving = ref(false)
 const folderPath = ref('')
 const previewItem = ref<PDFItem | null>(null)
@@ -103,11 +105,34 @@ const saveTimers = new Map<string, ReturnType<typeof setTimeout>>()
 const inFlightSaves = new Map<string, Promise<void>>()
 
 type Theme = 'dark' | 'light'
+const languageSaving = ref(false)
 const theme = ref<Theme>(localStorage.getItem('pdf-loop-player-theme') === 'dark' ? 'dark' : 'light')
 document.documentElement.dataset.theme = theme.value
 
 function openExternalLink(url: string) {
   void Browser.OpenURL(url).catch(showError)
+}
+
+async function persistLanguage(next: unknown) {
+  if (!isLanguage(next) || next === language.value || languageSaving.value) return
+
+  languageSaving.value = true
+  try {
+    await changeLanguage(next)
+    clearNotice()
+  } catch (error) {
+    showError(error)
+  } finally {
+    languageSaving.value = false
+  }
+}
+
+function onLanguageChange(event: Event) {
+  void persistLanguage((event.currentTarget as HTMLSelectElement).value)
+}
+
+function toggleLanguage() {
+  void persistLanguage(language.value === 'en' ? 'zh-CN' : 'en')
 }
 
 function toggleTheme() {
@@ -185,7 +210,7 @@ async function addPDFs() {
     const prevCount = items.value.length
     items.value = (await PickPDFs()) ?? []
     if (items.value.length > prevCount) {
-      showSuccess(`已添加 ${items.value.length - prevCount} 个文件到播放列表`)
+      showSuccess(t('addedFiles', { count: items.value.length - prevCount }))
     }
   } catch (error) {
     showError(error)
@@ -201,9 +226,9 @@ async function addFolder() {
     const prevCount = items.value.length
     items.value = (await PickFolder()) ?? []
     if (items.value.length > prevCount) {
-      showSuccess(`目录扫描完成，新增 ${items.value.length - prevCount} 个文件`)
+      showSuccess(t('scanAdded', { count: items.value.length - prevCount }))
     } else {
-      showSuccess('目录扫描完成')
+      showSuccess(t('scanComplete'))
     }
   } catch (error) {
     showError(error)
@@ -214,7 +239,7 @@ async function addFolder() {
 
 async function scanTypedFolder() {
   if (!folderPath.value.trim()) {
-    showError('请先输入文件夹路径')
+    showError(t('enterFolder'))
     return
   }
   loading.value = true
@@ -223,7 +248,7 @@ async function scanTypedFolder() {
     const prevCount = items.value.length
     items.value = (await ScanFolder(folderPath.value.trim())) ?? []
     const added = Math.max(0, items.value.length - prevCount)
-    showSuccess(added > 0 ? `扫描完成，新增 ${added} 个文件` : '文件夹扫描完成')
+    showSuccess(added > 0 ? t('scanAdded', { count: added }) : t('scanComplete'))
   } catch (error) {
     showError(error)
   } finally {
@@ -243,7 +268,7 @@ async function saveSettings(item: PDFItem) {
   item.rotation = [0, 90, 180, 270].includes(Number(item.rotation)) ? Number(item.rotation) : 0
 
   isSaving.value = true
-  saveHint.value = '正在保存…'
+  saveHint.value = 'saving'
   const task = (async () => {
     try {
       await UpdatePDFSettings(
@@ -254,7 +279,7 @@ async function saveSettings(item: PDFItem) {
         item.timingMode,
         item.rotation
       )
-      saveHint.value = '已自动保存'
+      saveHint.value = 'saved'
       if (saveHintTimer) clearTimeout(saveHintTimer)
       saveHintTimer = setTimeout(() => {
         saveHint.value = ''
@@ -277,10 +302,10 @@ function scheduleSave(item: PDFItem) {
   if (existingTimer) clearTimeout(existingTimer)
   const rawValue = item.timingMode === 'page' ? item.pageDuration : item.totalDuration
   if (String(rawValue ?? '').trim() === '') {
-    saveHint.value = '待保存…'
+    saveHint.value = 'pendingSave'
     return
   }
-  saveHint.value = '待保存…'
+  saveHint.value = 'pendingSave'
   saveTimers.set(
     item.id,
     setTimeout(() => {
@@ -325,12 +350,12 @@ async function savePlaybackSettings(nextPlayMode: PlayMode, nextRepeatMode: Repe
   playMode.value = nextPlayMode
   repeatMode.value = nextRepeatMode
   isSaving.value = true
-  saveHint.value = '正在保存…'
+  saveHint.value = 'saving'
 
   const task = (async () => {
     try {
       await UpdatePlaybackSettings(nextPlayMode, nextRepeatMode)
-      saveHint.value = '已自动保存'
+      saveHint.value = 'saved'
       if (saveHintTimer) clearTimeout(saveHintTimer)
       saveHintTimer = setTimeout(() => {
         saveHint.value = ''
@@ -360,7 +385,7 @@ async function confirmRemoveItem() {
   try {
     await DeletePDF(item.id)
     items.value = (await ListPDFs()) ?? []
-    showSuccess(`已从列表移除「${item.name}」（原始文件未删除）`)
+    showSuccess(t('removedFile', { name: item.name }))
   } catch (error) {
     showError(error)
   }
@@ -459,7 +484,7 @@ async function openPreview(item: PDFItem) {
   previewLoading.value = true
   try {
     const base64 = await GetPDFData(item.id)
-    if (base64 === null) throw new Error('文件内容为空')
+    if (base64 === null) throw new Error(t('emptyFile'))
 
     if (item.mediaType === 'image') {
       const url = base64ToObjectUrl(base64, mimeTypeForFilename(item.name))
@@ -472,7 +497,7 @@ async function openPreview(item: PDFItem) {
         }
         img.onerror = () => {
           URL.revokeObjectURL(url)
-          reject(new Error('无法解码图片文件'))
+          reject(new Error(t('invalidImage')))
         }
         img.src = url
       })
@@ -572,7 +597,7 @@ async function loadScreens() {
 async function startPlayback(screenId: string) {
   await flushPendingSaves()
   if (enabledCount.value === 0) {
-    showError('请先启用至少一个文件')
+    showError(t('enableAtLeastOne'))
     return
   }
   try {
@@ -624,8 +649,8 @@ onMounted(() => {
     const added = result.added ?? 0
     const count = result.count ?? 0
     showSuccess(added > 0
-      ? `已从拖放的 ${count} 个文件中添加 ${added} 个到列表（不支持或重复的文件已跳过）`
-      : '没有新增文件；不支持的格式或已在列表中的文件会被跳过')
+      ? t('droppedFiles', { added, total: count })
+      : t('noDroppedFiles'))
   })
   unsubscribePlaybackState = Events.On('playback:state', ev => {
     applyPlaybackState(ev.data as PlaybackState)
@@ -655,38 +680,38 @@ onBeforeUnmount(() => {
 <template>
   <div class="app-shell" data-file-drop-target @dragleave="clearFileDropHighlight">
     <div class="file-drop-overlay" aria-hidden="true">
-      <span>松开鼠标，将 PDF 或图片加入播放列表</span>
+      <span>{{ t('releaseToAdd') }}</span>
     </div>
     <header class="topbar">
       <div class="brand">
-        <img class="brand-mark" src="/appicon.png" alt="PDFLoopPlayer 图标" />
+        <img class="brand-mark" src="/appicon.png" :alt="t('appIcon')" />
         <div class="brand-meta">
           <span class="brand-title">PDFLoopPlayer</span>
-          <span class="status-chip"><span class="status-dot"></span>本地就绪</span>
+          <span class="status-chip"><span class="status-dot"></span>{{ t('localReady') }}</span>
         </div>
       </div>
 
       <div class="topbar-right">
-        <div class="stats-pill" aria-label="播放列表概览">
-          <span>文件 <strong>{{ items.length }}</strong></span>
+        <div class="stats-pill" :aria-label="t('playlistSummary')">
+          <span>{{ t('files') }} <strong>{{ items.length }}</strong></span>
           <span class="stats-sep">/</span>
-          <span>已启用 <strong>{{ enabledCount }}</strong></span>
+          <span>{{ t('enabledTotal') }} <strong>{{ enabledCount }}</strong></span>
           <span class="stats-sep">/</span>
-          <span>共 <strong>{{ formatSize(totalSize) }}</strong></span>
+          <span>{{ t('totalSize') }} <strong>{{ formatSize(totalSize) }}</strong></span>
         </div>
 
-        <button class="btn btn-subtle" :disabled="loading" title="刷新列表" @click="loadItems(false)">
+        <button class="btn btn-subtle" :disabled="loading" :title="t('refreshList')" @click="loadItems(false)">
           <svg viewBox="0 0 24 24" aria-hidden="true">
             <path d="M21 12a9 9 0 1 1-2.64-6.36" />
             <path d="M21 3v6h-6" />
           </svg>
-          刷新
+          {{ t('refresh') }}
         </button>
 
         <button
           class="btn btn-subtle"
-          :aria-label="theme === 'dark' ? '切换到亮色主题' : '切换到暗色主题'"
-          :title="theme === 'dark' ? '切换到亮色主题' : '切换到暗色主题'"
+          :aria-label="theme === 'dark' ? t('lightTheme') : t('darkTheme')"
+          :title="theme === 'dark' ? t('lightTheme') : t('darkTheme')"
           @click="toggleTheme"
         >
           <svg v-if="theme === 'dark'" viewBox="0 0 24 24" aria-hidden="true">
@@ -696,8 +721,34 @@ onBeforeUnmount(() => {
           <svg v-else viewBox="0 0 24 24" aria-hidden="true">
             <path d="M20.9 13.35A9 9 0 0 1 10.65 3.1 9 9 0 1 0 20.9 13.35Z" />
           </svg>
-          {{ theme === 'dark' ? '亮色' : '暗色' }}
+          {{ theme === 'dark' ? t('light') : t('dark') }}
         </button>
+
+        <div class="language-control">
+          <button
+            class="language-toggle"
+            type="button"
+            :aria-label="t('switchLanguage')"
+            :title="t('switchLanguage')"
+            :disabled="languageSaving"
+            @click="toggleLanguage"
+          >
+            <span :class="{ 'is-active': language === 'en' }">EN</span>
+            <span class="language-mark-divider">/</span>
+            <span :class="{ 'is-active': language === 'zh-CN' }">中</span>
+          </button>
+          <select
+            class="select-control language-select"
+            :aria-label="t('language')"
+            :title="t('language')"
+            :value="language"
+            :disabled="languageSaving"
+            @change="onLanguageChange"
+          >
+            <option value="zh-CN" lang="zh-CN">简体中文</option>
+            <option value="en" lang="en">English</option>
+          </select>
+        </div>
       </div>
     </header>
 
@@ -705,9 +756,9 @@ onBeforeUnmount(() => {
       <section class="command-deck">
         <div class="deck-card">
           <div class="deck-header">
-            <span class="deck-title">循环播放与投屏</span>
+            <span class="deck-title">{{ t('playbackAndDisplays') }}</span>
             <span class="deck-hint">
-              {{ screens.length < 2 ? '当前仅检测到 1 个显示器，接入副屏后可点刷新' : `已检测到 ${screens.length} 个显示器` }}
+              {{ screens.length === 0 ? t('noDisplays') : screens.length === 1 ? t('singleDisplayHint') : t('displayCount', { count: screens.length }) }}
             </span>
           </div>
           <div class="deck-row">
@@ -715,12 +766,12 @@ onBeforeUnmount(() => {
               <svg viewBox="0 0 24 24" aria-hidden="true">
                 <polygon points="6 4 20 12 6 20 6 4" fill="currentColor" stroke="none" />
               </svg>
-              当前屏幕全屏
+              {{ t('currentScreen') }}
             </button>
             <div class="screen-picker">
-              <select v-model="selectedScreenId" class="select-control" aria-label="选择播放显示器">
-                <option v-for="screen in screens" :key="screen.id" :value="screen.id">
-                  {{ screen.name }}{{ screen.isPrimary ? '（主屏）' : '' }}
+              <select v-model="selectedScreenId" class="select-control" :aria-label="t('chooseDisplay')">
+                <option v-for="(screen, index) in screens" :key="screen.id" :value="screen.id">
+                  {{ screen.name || t('unnamedDisplay', { number: index + 1 }) }}{{ screen.isPrimary ? t('primaryDisplay') : '' }}
                 </option>
               </select>
               <button
@@ -728,9 +779,9 @@ onBeforeUnmount(() => {
                 :disabled="enabledCount === 0 || !selectedScreenId"
                 @click="startPlayback(selectedScreenId)"
               >
-                指定屏播放
+                {{ t('playOnDisplay') }}
               </button>
-              <button class="icon-btn icon-btn-outline" title="刷新显示器列表" aria-label="刷新显示器列表" @click="loadScreens">
+              <button class="icon-btn icon-btn-outline" :title="t('refreshDisplays')" :aria-label="t('refreshDisplays')" @click="loadScreens">
                 <svg viewBox="0 0 24 24" aria-hidden="true">
                   <path d="M21 12a9 9 0 1 1-2.64-6.36" />
                   <path d="M21 3v6h-6" />
@@ -740,8 +791,8 @@ onBeforeUnmount(() => {
           </div>
           <div class="playback-prefs-row">
             <div class="pref-item">
-              <span class="pref-label">播放方式</span>
-              <div class="segmented" role="group" aria-label="播放方式">
+              <span class="pref-label">{{ t('playMode') }}</span>
+              <div class="segmented" role="group" :aria-label="t('playMode')">
                 <button
                   type="button"
                   class="segmented-btn"
@@ -749,7 +800,7 @@ onBeforeUnmount(() => {
                   :aria-pressed="playMode === 'sequential'"
                   @click="savePlaybackSettings('sequential', repeatMode)"
                 >
-                  顺序播放
+                  {{ t('playSequential') }}
                 </button>
                 <button
                   type="button"
@@ -758,14 +809,14 @@ onBeforeUnmount(() => {
                   :aria-pressed="playMode === 'random'"
                   @click="savePlaybackSettings('random', repeatMode)"
                 >
-                  随机播放
+                  {{ t('playRandom') }}
                 </button>
               </div>
             </div>
 
             <div class="pref-item">
-              <span class="pref-label">播放次数</span>
-              <div class="segmented" role="group" aria-label="播放次数">
+              <span class="pref-label">{{ t('repeatMode') }}</span>
+              <div class="segmented" role="group" :aria-label="t('repeatMode')">
                 <button
                   type="button"
                   class="segmented-btn"
@@ -773,7 +824,7 @@ onBeforeUnmount(() => {
                   :aria-pressed="repeatMode === 'loop'"
                   @click="savePlaybackSettings(playMode, 'loop')"
                 >
-                  循环播放
+                  {{ t('playLoop') }}
                 </button>
                 <button
                   type="button"
@@ -782,7 +833,7 @@ onBeforeUnmount(() => {
                   :aria-pressed="repeatMode === 'once'"
                   @click="savePlaybackSettings(playMode, 'once')"
                 >
-                  播放一次
+                  {{ t('playOnce') }}
                 </button>
               </div>
             </div>
@@ -791,8 +842,8 @@ onBeforeUnmount(() => {
 
         <div class="deck-card">
           <div class="deck-header">
-            <span class="deck-title">导入文件</span>
-            <span class="deck-hint">支持 PDF 与常见图片格式；可将文件从资源管理器拖入窗口</span>
+            <span class="deck-title">{{ t('importFiles') }}</span>
+            <span class="deck-hint">{{ t('importHint') }}</span>
           </div>
           <div class="deck-row">
             <button class="btn btn-secondary" :disabled="loading" @click="addPDFs">
@@ -800,22 +851,22 @@ onBeforeUnmount(() => {
                 <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
                 <path d="M14 2v6h6M12 18v-6M9 15h6" />
               </svg>
-              添加文件
+              {{ t('addFiles') }}
             </button>
             <button class="btn btn-secondary" :disabled="loading" @click="addFolder">
               <svg viewBox="0 0 24 24" aria-hidden="true">
                 <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
               </svg>
-              选文件夹
+              {{ t('chooseFolder') }}
             </button>
             <div class="folder-input-group">
               <input
                 v-model="folderPath"
                 class="input-control"
-                placeholder="输入目录路径，如 D:\资料\公告"
+                :placeholder="t('folderPlaceholder')"
                 @keyup.enter="scanTypedFolder"
               />
-              <button class="btn btn-subtle" :disabled="loading" @click="scanTypedFolder">扫描</button>
+              <button class="btn btn-subtle" :disabled="loading" @click="scanTypedFolder">{{ t('scan') }}</button>
             </div>
           </div>
         </div>
@@ -824,10 +875,10 @@ onBeforeUnmount(() => {
       <section class="playlist-card">
         <div class="playlist-header">
           <div class="playlist-title-group">
-            <h2>播放列表</h2>
-            <span class="badge-count">{{ enabledCount }} / {{ items.length }} 已启用</span>
-            <span v-if="saveHint" class="autosave-hint" :class="{ saving: isSaving }">{{ saveHint }}</span>
-            <span v-else class="autosave-hint">调整规则或旋转后将自动保存</span>
+            <h2>{{ t('playlist') }}</h2>
+            <span class="badge-count">{{ t('enabledCount', { enabled: enabledCount, total: items.length }) }}</span>
+            <span v-if="saveHint" class="autosave-hint" :class="{ saving: isSaving }">{{ t(saveHint) }}</span>
+            <span v-else class="autosave-hint">{{ t('autosaveHint') }}</span>
           </div>
 
           <div class="search-box">
@@ -835,22 +886,22 @@ onBeforeUnmount(() => {
               <circle cx="11" cy="11" r="7" />
               <path d="m20 20-3.5-3.5" />
             </svg>
-            <input v-model="filterText" class="input-control" placeholder="搜索文件名或路径" />
-            <button v-if="filterText" class="search-clear" title="清空搜索" aria-label="清空搜索" @click="filterText = ''">×</button>
+            <input v-model="filterText" class="input-control" :placeholder="t('searchFiles')" />
+            <button v-if="filterText" class="search-clear" :title="t('clearSearch')" :aria-label="t('clearSearch')" @click="filterText = ''">×</button>
           </div>
         </div>
 
         <div v-if="loading && items.length === 0" class="empty-state">
-          <strong>正在加载播放列表…</strong>
+          <strong>{{ t('loadingPlaylist') }}</strong>
         </div>
 
         <div v-else-if="filteredItems.length === 0" class="empty-state">
           <div class="empty-badge">PDF / IMG</div>
-          <strong>{{ items.length ? '没有匹配的文件' : '播放列表还是空的' }}</strong>
-          <span>{{ items.length ? '尝试更换或清空搜索关键词' : '将 PDF 或图片拖到窗口内，或点击“添加文件”导入' }}</span>
+          <strong>{{ items.length ? t('noMatches') : t('emptyPlaylist') }}</strong>
+          <span>{{ items.length ? t('searchHint') : t('emptyHint') }}</span>
           <div class="empty-actions">
-            <button v-if="!items.length" class="btn btn-primary" @click="addPDFs">添加第一个文件</button>
-            <button v-else class="btn btn-secondary" @click="filterText = ''">清空搜索</button>
+            <button v-if="!items.length" class="btn btn-primary" @click="addPDFs">{{ t('addFirstFile') }}</button>
+            <button v-else class="btn btn-secondary" @click="filterText = ''">{{ t('clearSearch') }}</button>
           </div>
         </div>
 
@@ -859,11 +910,11 @@ onBeforeUnmount(() => {
             <thead>
               <tr>
                 <th class="col-order">#</th>
-                <th>文件</th>
-                <th>播放时长</th>
-                <th>旋转角度</th>
-                <th>启用</th>
-                <th class="col-actions">操作</th>
+                <th>{{ t('file') }}</th>
+                <th>{{ t('duration') }}</th>
+                <th>{{ t('rotation') }}</th>
+                <th>{{ t('enabled') }}</th>
+                <th class="col-actions">{{ t('actions') }}</th>
               </tr>
             </thead>
             <tbody>
@@ -881,8 +932,8 @@ onBeforeUnmount(() => {
                       type="button"
                       :draggable="!isFiltered"
                       :disabled="isFiltered"
-                      :title="isFiltered ? '清空搜索后可拖动排序' : '拖动以调整顺序'"
-                      :aria-label="`拖动 ${item.name} 调整顺序`"
+                      :title="isFiltered ? t('clearSearchToDrag') : t('dragToReorder')"
+                      :aria-label="t('dragFileToReorder', { name: item.name })"
                       @dragstart.stop="startItemDrag($event, item)"
                       @dragend="draggedItemID = null"
                     >
@@ -907,25 +958,25 @@ onBeforeUnmount(() => {
                 </td>
                 <td>
                   <div v-if="item.mediaType === 'image'" class="timing-group">
-                    <span class="image-duration-label">图片停留</span>
+                    <span class="image-duration-label">{{ t('imageDuration') }}</span>
                     <label class="duration-box">
                       <input
                         v-model.number="item.pageDuration"
                         type="number"
                         min="1"
                         max="3600"
-                        aria-label="图片停留秒数"
+                        :aria-label="t('imageDurationSeconds')"
                         @input="scheduleSave(item)"
                         @change="saveSettings(item)"
                         @keyup.enter="saveSettings(item)"
                       />
-                      <span>秒/张</span>
+                      <span>{{ t('secondsPerImage') }}</span>
                     </label>
                   </div>
                   <div v-else class="timing-group">
-                    <select v-model="item.timingMode" class="select-control" aria-label="计时模式" @change="saveSettings(item)">
-                      <option value="page">每页停留</option>
-                      <option value="document">总时长</option>
+                    <select v-model="item.timingMode" class="select-control" :aria-label="t('timingMode')" @change="saveSettings(item)">
+                      <option value="page">{{ t('perPage') }}</option>
+                      <option value="document">{{ t('totalDuration') }}</option>
                     </select>
                     <label v-if="item.timingMode === 'page'" class="duration-box">
                       <input
@@ -933,12 +984,12 @@ onBeforeUnmount(() => {
                         type="number"
                         min="1"
                         max="3600"
-                        aria-label="每页停留秒数"
+                        :aria-label="t('pageDurationSeconds')"
                         @input="scheduleSave(item)"
                         @change="saveSettings(item)"
                         @keyup.enter="saveSettings(item)"
                       />
-                      <span>秒/页</span>
+                      <span>{{ t('secondsPerPage') }}</span>
                     </label>
                     <label v-else class="duration-box">
                       <input
@@ -946,12 +997,12 @@ onBeforeUnmount(() => {
                         type="number"
                         min="1"
                         max="86400"
-                        aria-label="整个文件播放秒数"
+                        :aria-label="t('fileDurationSeconds')"
                         @input="scheduleSave(item)"
                         @change="saveSettings(item)"
                         @keyup.enter="saveSettings(item)"
                       />
-                      <span>秒/文件</span>
+                      <span>{{ t('secondsPerFile') }}</span>
                     </label>
                   </div>
                 </td>
@@ -959,17 +1010,17 @@ onBeforeUnmount(() => {
                   <select
                     v-model.number="item.rotation"
                     class="select-control rotation-select"
-                    aria-label="PDF 旋转角度"
+                    :aria-label="t('fileRotation')"
                     @change="saveSettings(item)"
                   >
-                    <option :value="0">0°（不旋转）</option>
-                    <option :value="90">顺时针 90°</option>
+                    <option :value="0">{{ t('noRotation') }}</option>
+                    <option :value="90">{{ t('clockwise90') }}</option>
                     <option :value="180">180°</option>
-                    <option :value="270">顺时针 270°</option>
+                    <option :value="270">{{ t('clockwise270') }}</option>
                   </select>
                 </td>
                 <td>
-                  <label class="switch" :title="item.enabled ? '点击停用' : '点击启用'">
+                  <label class="switch" :title="item.enabled ? t('disableFile') : t('enableFile')">
                     <input v-model="item.enabled" type="checkbox" @change="saveSettings(item)" />
                     <span class="slider"></span>
                   </label>
@@ -978,8 +1029,8 @@ onBeforeUnmount(() => {
                   <div class="row-actions">
                     <button
                       class="icon-btn"
-                      :title="isFiltered ? '清空搜索后可调整顺序' : '上移'"
-                      aria-label="上移"
+                      :title="isFiltered ? t('clearSearchToMove') : t('moveUp')"
+                      :aria-label="t('moveUp')"
                       :disabled="index === 0 || isFiltered"
                       @click="moveItem(item, -1)"
                     >
@@ -989,8 +1040,8 @@ onBeforeUnmount(() => {
                     </button>
                     <button
                       class="icon-btn"
-                      :title="isFiltered ? '清空搜索后可调整顺序' : '下移'"
-                      aria-label="下移"
+                      :title="isFiltered ? t('clearSearchToMove') : t('moveDown')"
+                      :aria-label="t('moveDown')"
                       :disabled="index === filteredItems.length - 1 || isFiltered"
                       @click="moveItem(item, 1)"
                     >
@@ -998,14 +1049,14 @@ onBeforeUnmount(() => {
                         <path d="m6 9 6 6 6-6" />
                       </svg>
                     </button>
-                    <button class="icon-btn" title="预览文件" @click="openPreview(item)">
+                    <button class="icon-btn" :title="t('previewFile')" @click="openPreview(item)">
                       <svg viewBox="0 0 24 24" aria-hidden="true">
                         <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z" />
                         <circle cx="12" cy="12" r="3" />
                       </svg>
-                      预览
+                      {{ t('preview') }}
                     </button>
-                    <button class="icon-btn icon-btn-danger" title="从播放列表移除" aria-label="从播放列表移除" @click="askRemoveItem(item)">
+                    <button class="icon-btn icon-btn-danger" :title="t('removeFile')" :aria-label="t('removeFile')" @click="askRemoveItem(item)">
                       <svg viewBox="0 0 24 24" aria-hidden="true">
                         <path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6" />
                       </svg>
@@ -1020,18 +1071,18 @@ onBeforeUnmount(() => {
 
       <footer class="app-footer">
         <span>
-          PDFLoopPlayer v{{ appVersion }} · 作者
+          PDFLoopPlayer v{{ appVersion }} · {{ t('author') }}
           <a href="https://github.com/userfhy" @click.prevent="openExternalLink('https://github.com/userfhy')">userfhy</a>
           ·
           <a href="https://github.com/userfhy/PDFLoopPlayer" @click.prevent="openExternalLink('https://github.com/userfhy/PDFLoopPlayer')">GitHub</a>
           ·
-          <a href="https://github.com/userfhy/PDFLoopPlayer/blob/main/LICENSE" @click.prevent="openExternalLink('https://github.com/userfhy/PDFLoopPlayer/blob/main/LICENSE')">MIT License</a>
+          <a href="https://github.com/userfhy/PDFLoopPlayer/blob/main/LICENSE" @click.prevent="openExternalLink('https://github.com/userfhy/PDFLoopPlayer/blob/main/LICENSE')">{{ t('license') }}</a>
         </span>
-        <span>本地数据库保存播放列表与参数，原始 PDF 与图片保留在原路径</span>
+        <span>{{ t('storageHint') }}</span>
       </footer>
     </main>
 
-    <section v-if="remoteState.active && remoteState.remote" class="remote-dock" aria-label="副屏播放控制栏">
+    <section v-if="remoteState.active && remoteState.remote" class="remote-dock" :aria-label="t('remoteControls')">
       <div class="remote-progress-track">
         <div class="remote-progress-bar" :style="{ width: `${remoteState.progress}%` }"></div>
       </div>
@@ -1040,41 +1091,41 @@ onBeforeUnmount(() => {
           <div class="remote-heading">
             <span class="remote-screen-tag">
               <span class="status-dot"></span>
-              正在投屏：{{ remoteState.screenName || '副屏' }}
+              {{ t('playingOn', { screen: remoteState.screenName || t('secondaryDisplay') }) }}
             </span>
-            <strong class="remote-title" :title="remoteState.itemName">{{ remoteState.itemName || '准备播放…' }}</strong>
+            <strong class="remote-title" :title="remoteState.itemName">{{ remoteState.itemName || t('preparing') }}</strong>
           </div>
           <div class="remote-meta">
             <span v-if="remoteState.totalItems > 0">
-              文件 {{ remoteState.itemIndex }}/{{ remoteState.totalItems }}
-              · {{ remoteState.mediaType === 'image' ? '图片' : `第 ${remoteState.pageNumber} / ${remoteState.totalPages} 页` }}
-              · {{ remoteState.playMode === 'random' ? '随机' : '顺序' }}
-              · {{ remoteState.repeatMode === 'once' ? '单次' : '循环' }}
+              {{ t('filePosition', { current: remoteState.itemIndex, total: remoteState.totalItems }) }}
+              · {{ remoteState.mediaType === 'image' ? t('image') : t('pagePosition', { current: remoteState.pageNumber, total: remoteState.totalPages }) }}
+              · {{ remoteState.playMode === 'random' ? t('random') : t('sequential') }}
+              · {{ remoteState.repeatMode === 'once' ? t('once') : t('loop') }}
             </span>
             <span v-if="remoteState.errorMessage">{{ remoteState.errorMessage }}</span>
             <span class="remote-countdown">
-              {{ remoteState.paused ? '已暂停' : `${remoteState.secondsLeft}s 后切换` }}
+              {{ remoteState.paused ? t('paused') : t('countdown', { seconds: remoteState.secondsLeft }) }}
             </span>
           </div>
         </div>
 
         <div class="remote-controls">
-          <select v-model="remoteFitMode" class="select-control" aria-label="投屏页面显示模式" @change="onRemoteFitModeChange">
-            <option value="fit">自适应（完整）</option>
-            <option value="fill">铺满全屏</option>
-            <option value="stretch">拉伸铺满</option>
-            <option value="width">适应宽度</option>
-            <option value="height">适应高度</option>
+          <select v-model="remoteFitMode" class="select-control" :aria-label="t('remoteFitMode')" @change="onRemoteFitModeChange">
+            <option value="fit">{{ t('fit') }}</option>
+            <option value="fill">{{ t('fill') }}</option>
+            <option value="stretch">{{ t('stretch') }}</option>
+            <option value="width">{{ t('fitWidth') }}</option>
+            <option value="height">{{ t('fitHeight') }}</option>
           </select>
 
-          <button class="btn btn-secondary" title="上一页 / 上一张" @click="sendRemoteCommand('prev')">
+          <button class="btn btn-secondary" :title="t('previousMedia')" @click="sendRemoteCommand('prev')">
             <svg viewBox="0 0 24 24" aria-hidden="true">
               <path d="m15 18-6-6 6-6" />
             </svg>
-            上一页
+            {{ t('previous') }}
           </button>
 
-          <button class="btn btn-primary" title="暂停 / 继续" @click="sendRemoteCommand('togglePause')">
+          <button class="btn btn-primary" :title="t('pauseResume')" @click="sendRemoteCommand('togglePause')">
             <svg v-if="remoteState.paused" viewBox="0 0 24 24" aria-hidden="true">
               <polygon points="7 5 19 12 7 19 7 5" fill="currentColor" stroke="none" />
             </svg>
@@ -1082,31 +1133,31 @@ onBeforeUnmount(() => {
               <rect x="6" y="5" width="4" height="14" rx="1" fill="currentColor" stroke="none" />
               <rect x="14" y="5" width="4" height="14" rx="1" fill="currentColor" stroke="none" />
             </svg>
-            {{ remoteState.paused ? '继续' : '暂停' }}
+            {{ remoteState.paused ? t('resume') : t('pause') }}
           </button>
 
-          <button class="btn btn-secondary" title="下一页 / 下一张" @click="sendRemoteCommand('next')">
-            下一页
+          <button class="btn btn-secondary" :title="t('nextMedia')" @click="sendRemoteCommand('next')">
+            {{ t('next') }}
             <svg viewBox="0 0 24 24" aria-hidden="true">
               <path d="m9 18 6-6-6-6" />
             </svg>
           </button>
 
-          <button class="icon-btn icon-btn-outline" title="逆时针旋转 90°" aria-label="左旋转 90°" @click="sendRemoteCommand('rotateLeft')">
+          <button class="icon-btn icon-btn-outline" :title="t('counterclockwise90')" :aria-label="t('rotateLeft90')" @click="sendRemoteCommand('rotateLeft')">
             <svg viewBox="0 0 24 24" aria-hidden="true">
               <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
               <path d="M3 3v5h5" />
             </svg>
           </button>
 
-          <button class="icon-btn icon-btn-outline" title="顺时针旋转 90°" aria-label="右旋转 90°" @click="sendRemoteCommand('rotateRight')">
+          <button class="icon-btn icon-btn-outline" :title="t('clockwiseRotate90')" :aria-label="t('rotateRight90')" @click="sendRemoteCommand('rotateRight')">
             <svg viewBox="0 0 24 24" aria-hidden="true">
               <path d="M21 12a9 9 0 1 1-3-6.7L21 8" />
               <path d="M21 3v5h-5" />
             </svg>
           </button>
 
-          <button class="btn btn-danger" title="结束投屏播放" @click="sendRemoteCommand('exit')">结束播放</button>
+          <button class="btn btn-danger" :title="t('endRemotePlayback')" @click="sendRemoteCommand('exit')">{{ t('stopPlayback') }}</button>
         </div>
       </div>
     </section>
@@ -1114,21 +1165,21 @@ onBeforeUnmount(() => {
     <div class="toast-stack" :class="{ 'with-remote-dock': remoteState.active && remoteState.remote }" aria-live="polite">
       <div v-if="errorMessage" class="toast toast-error">
         <span>{{ errorMessage }}</span>
-        <button class="toast-close" aria-label="关闭提示" @click="clearNotice">×</button>
+        <button class="toast-close" :aria-label="t('dismissNotice')" @click="clearNotice">×</button>
       </div>
       <div v-if="successMessage" class="toast toast-success">
         <span>{{ successMessage }}</span>
-        <button class="toast-close" aria-label="关闭提示" @click="clearNotice">×</button>
+        <button class="toast-close" :aria-label="t('dismissNotice')" @click="clearNotice">×</button>
       </div>
     </div>
 
     <div v-if="pendingDeleteItem" class="modal-overlay" @click.self="pendingDeleteItem = null">
       <div class="confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
-        <h3 id="confirm-title">移除播放列表项</h3>
-        <p>确定从播放列表中移除「{{ pendingDeleteItem.name }}」吗？仅移除播放记录，不会删除硬盘上的原始文件。</p>
+        <h3 id="confirm-title">{{ t('removeTitle') }}</h3>
+        <p>{{ t('removeQuestion', { name: pendingDeleteItem.name }) }}</p>
         <div class="confirm-actions">
-          <button class="btn btn-secondary" @click="pendingDeleteItem = null">取消</button>
-          <button class="btn btn-danger" @click="confirmRemoveItem">确认移除</button>
+          <button class="btn btn-secondary" @click="pendingDeleteItem = null">{{ t('cancel') }}</button>
+          <button class="btn btn-danger" @click="confirmRemoveItem">{{ t('confirmRemove') }}</button>
         </div>
       </div>
     </div>
@@ -1138,16 +1189,16 @@ onBeforeUnmount(() => {
         <header class="preview-header">
           <div class="preview-title">
             <strong>{{ previewItem.name }}</strong>
-            <span>{{ previewItem.mediaType === 'image' ? '图片预览' : 'PDF 预览' }}</span>
+            <span>{{ previewItem.mediaType === 'image' ? t('imagePreview') : t('pdfPreview') }}</span>
           </div>
-          <button class="icon-btn" aria-label="关闭预览" title="关闭 (Esc)" @click="closePreview">
+          <button class="icon-btn" :aria-label="t('closePreview')" :title="t('close') + ' (Esc)'" @click="closePreview">
             <svg viewBox="0 0 24 24" aria-hidden="true">
               <path d="M18 6 6 18M6 6l12 12" />
             </svg>
           </button>
         </header>
         <div class="preview-content">
-          <div v-if="previewLoading" class="preview-loading">正在渲染预览…</div>
+          <div v-if="previewLoading" class="preview-loading">{{ t('renderingPreview') }}</div>
           <img
             v-if="previewItem.mediaType === 'image' && previewImageUrl"
             :src="previewImageUrl"
@@ -1158,42 +1209,42 @@ onBeforeUnmount(() => {
           <canvas v-else-if="previewItem.mediaType !== 'image'" ref="previewCanvas"></canvas>
         </div>
         <footer class="preview-footer">
-          <button class="btn btn-secondary" :disabled="previewLoading" title="逆时针旋转 90°" @click="rotatePreview(-90)">
+          <button class="btn btn-secondary" :disabled="previewLoading" :title="t('counterclockwise90')" @click="rotatePreview(-90)">
             <svg viewBox="0 0 24 24" aria-hidden="true">
               <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
               <path d="M3 3v5h5" />
             </svg>
-            左旋转
+            {{ t('rotateLeft') }}
           </button>
           <button
             v-if="previewItem.mediaType !== 'image'"
             class="btn btn-secondary"
             :disabled="previewPage <= 1 || previewLoading"
-            title="上一页 (←)"
+            :title="t('previous') + ' (←)'"
             @click="changePreviewPage(-1)"
           >
             <svg viewBox="0 0 24 24" aria-hidden="true">
               <path d="m15 18-6-6 6-6" />
             </svg>
-            上一页
+            {{ t('previous') }}
           </button>
           <span class="preview-page-info">
-            {{ previewItem.mediaType === 'image' ? `图片 · ${previewRotation}°` : `第 ${previewPage} / ${previewTotalPages} 页 · ${previewRotation}°` }}
+            {{ previewItem.mediaType === 'image' ? t('image') : t('pagePosition', { current: previewPage, total: previewTotalPages }) }} · {{ previewRotation }}°
           </span>
           <button
             v-if="previewItem.mediaType !== 'image'"
             class="btn btn-secondary"
             :disabled="previewPage >= previewTotalPages || previewLoading"
-            title="下一页 (→)"
+            :title="t('next') + ' (→)'"
             @click="changePreviewPage(1)"
           >
-            下一页
+            {{ t('next') }}
             <svg viewBox="0 0 24 24" aria-hidden="true">
               <path d="m9 18 6-6-6-6" />
             </svg>
           </button>
-          <button class="btn btn-secondary" :disabled="previewLoading" title="顺时针旋转 90° (R)" @click="rotatePreview(90)">
-            右旋转
+          <button class="btn btn-secondary" :disabled="previewLoading" :title="t('clockwiseRotate90') + ' (R)'" @click="rotatePreview(90)">
+            {{ t('rotateRight') }}
             <svg viewBox="0 0 24 24" aria-hidden="true">
               <path d="M21 12a9 9 0 1 1-3-6.7L21 8" />
               <path d="M21 3v5h-5" />

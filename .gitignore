@@ -23,4 +23,5 @@ coverage.out
 Thumbs.db
 Desktop.ini
 
-
+# Local task and build cache
+.task/
