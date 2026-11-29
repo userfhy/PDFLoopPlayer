@@ -2,17 +2,12 @@ name: Release Windows NSIS
 
 on:
   workflow_dispatch:
-    inputs:
-      version:
-        description: Release version (for example 1.2.3; do not include the v prefix)
-        required: true
-        type: string
 
 permissions:
   contents: write
 
 concurrency:
-  group: release-${{ inputs.version }}
+  group: release-${{ github.repository }}
   cancel-in-progress: false
 
 jobs:
@@ -20,19 +15,20 @@ jobs:
     name: Build and publish NSIS installer
     runs-on: windows-latest
     steps:
-      - name: Validate release version
-        shell: pwsh
-        env:
-          RELEASE_VERSION: ${{ inputs.version }}
-        run: |
-          if ($env:RELEASE_VERSION -notmatch '^\d+\.\d+\.\d+$') {
-            throw 'Version must be stable semver, e.g. 1.2.3 (without the v prefix or prerelease suffix)'
-          }
-
       - name: Checkout
         uses: actions/checkout@v7.0.1
         with:
           fetch-depth: 0
+
+      - name: Read and validate application version
+        id: version
+        shell: pwsh
+        run: |
+          $version = (Get-Content -LiteralPath 'VERSION' -Raw).Trim()
+          if ($version -notmatch '^\d+\.\d+\.\d+$') {
+            throw "VERSION must contain stable semver (for example 1.2.3), got: $version"
+          }
+          "value=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
 
       - name: Setup Go
         uses: actions/setup-go@v7
@@ -72,11 +68,11 @@ jobs:
       - name: Apply release version to Windows build metadata
         shell: pwsh
         env:
-          RELEASE_VERSION: ${{ inputs.version }}
+          RELEASE_VERSION: ${{ steps.version.outputs.value }}
         run: |
           $configPath = 'build/config.yml'
           $config = Get-Content -LiteralPath $configPath -Raw
-          $config = [regex]::Replace($config, '(?m)^  version: "[^"]+"', "  version: `"$env:RELEASE_VERSION`"")
+          $config = [regex]::Replace($config, '(?m)^  version:.*$', "  version: `"$env:RELEASE_VERSION`"")
           Set-Content -LiteralPath $configPath -Value $config -Encoding utf8NoBOM
           wails3 task common:update:build-assets
 
@@ -98,7 +94,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          RELEASE_VERSION: ${{ inputs.version }}
+          RELEASE_VERSION: ${{ steps.version.outputs.value }}
           SOURCE_SHA: ${{ github.sha }}
         run: |
           $tag = "v$env:RELEASE_VERSION"
@@ -107,10 +103,19 @@ jobs:
             throw "Tag $tag already points to $localTagCommit, not this workflow's commit $env:SOURCE_SHA. Use a new version to avoid publishing mismatched source and binaries."
           }
 
+          $notesPath = Join-Path $env:RUNNER_TEMP 'release-notes.md'
+          $notesJson = gh api "repos/$env:GH_REPO/releases/generate-notes" --method POST -f tag_name=$tag -f target_commitish=$env:SOURCE_SHA
+          if ($LASTEXITCODE -ne 0) { throw "Could not generate changelog for $tag" }
+          $notes = ($notesJson | ConvertFrom-Json).body
+          Set-Content -LiteralPath $notesPath -Value $notes -Encoding utf8NoBOM
+
           gh release view $tag *> $null
           if ($LASTEXITCODE -ne 0) {
-            gh release create $tag --target $env:SOURCE_SHA --title "PDFLoopPlayer $tag" --generate-notes
+            gh release create $tag --target $env:SOURCE_SHA --title "PDFLoopPlayer $tag" --notes-file $notesPath
             if ($LASTEXITCODE -ne 0) { throw "Could not create release $tag" }
+          } else {
+            gh release edit $tag --title "PDFLoopPlayer $tag" --notes-file $notesPath
+            if ($LASTEXITCODE -ne 0) { throw "Could not update release notes for $tag" }
           }
 
           gh release upload $tag 'bin/pdfloopplayer-amd64-installer.exe' --clobber

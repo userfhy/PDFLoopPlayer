@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, shallowRef } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import * as pdfjsLib from 'pdfjs-dist'
+import { Browser } from '@wailsio/runtime'
 import workerSrc from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
 import type { PDFItem } from '../bindings/github.com/userfhy/PDFLoopPlayer/models'
 import {
@@ -17,11 +18,14 @@ import {
 } from '../bindings/github.com/userfhy/PDFLoopPlayer/appservice'
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = workerSrc
+const appVersion = __APP_VERSION__
 
 const items = ref<PDFItem[]>([])
 const loading = ref(false)
 const errorMessage = ref('')
 const successMessage = ref('')
+const saveHint = ref('')
+const isSaving = ref(false)
 const folderPath = ref('')
 const previewItem = ref<PDFItem | null>(null)
 const previewPage = ref(1)
@@ -31,13 +35,23 @@ const previewLoading = ref(false)
 const previewRotation = ref(0)
 const previewPDF = shallowRef<pdfjsLib.PDFDocumentProxy | null>(null)
 let previewLoadingTask: pdfjsLib.PDFDocumentLoadingTask | null = null
+const pendingDeleteItem = ref<PDFItem | null>(null)
 const filterText = ref('')
 const screens = ref<{ id: string; name: string; isPrimary: boolean }[]>([])
 const selectedScreenId = ref('')
 
+let toastTimer: ReturnType<typeof setTimeout> | undefined
+let saveHintTimer: ReturnType<typeof setTimeout> | undefined
+const saveTimers = new Map<string, ReturnType<typeof setTimeout>>()
+const inFlightSaves = new Map<string, Promise<void>>()
+
 type Theme = 'dark' | 'light'
 const theme = ref<Theme>(localStorage.getItem('pdf-loop-player-theme') === 'dark' ? 'dark' : 'light')
 document.documentElement.dataset.theme = theme.value
+
+function openExternalLink(url: string) {
+  void Browser.OpenURL(url).catch(showError)
+}
 
 function toggleTheme() {
   theme.value = theme.value === 'dark' ? 'light' : 'dark'
@@ -47,6 +61,7 @@ function toggleTheme() {
 
 const enabledCount = computed(() => items.value.filter(item => item.enabled).length)
 const totalSize = computed(() => items.value.reduce((sum, item) => sum + item.fileSize, 0))
+const isFiltered = computed(() => filterText.value.trim().length > 0)
 const filteredItems = computed(() => {
   const keyword = filterText.value.trim().toLowerCase()
   if (!keyword) return items.value
@@ -59,11 +74,28 @@ const filteredItems = computed(() => {
 function clearNotice() {
   errorMessage.value = ''
   successMessage.value = ''
+  if (toastTimer) {
+    clearTimeout(toastTimer)
+    toastTimer = undefined
+  }
+}
+
+function showSuccess(message: string) {
+  errorMessage.value = ''
+  successMessage.value = message
+  if (toastTimer) clearTimeout(toastTimer)
+  toastTimer = setTimeout(() => {
+    successMessage.value = ''
+  }, 2800)
 }
 
 function showError(error: unknown) {
-  errorMessage.value = error instanceof Error ? error.message : String(error)
   successMessage.value = ''
+  errorMessage.value = error instanceof Error ? error.message : String(error)
+  if (toastTimer) {
+    clearTimeout(toastTimer)
+    toastTimer = undefined
+  }
 }
 
 function formatSize(bytes: number) {
@@ -72,9 +104,14 @@ function formatSize(bytes: number) {
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`
 }
 
-async function loadItems() {
+function clampInt(value: number, min: number, max: number, fallback: number) {
+  if (!Number.isFinite(value)) return fallback
+  return Math.min(max, Math.max(min, Math.round(value)))
+}
+
+async function loadItems(silent = false) {
   loading.value = true
-  clearNotice()
+  if (!silent) clearNotice()
   try {
     items.value = (await ListPDFs()) ?? []
   } catch (error) {
@@ -88,8 +125,11 @@ async function addPDFs() {
   loading.value = true
   clearNotice()
   try {
+    const prevCount = items.value.length
     items.value = (await PickPDFs()) ?? []
-    successMessage.value = 'PDF 已加入播放列表'
+    if (items.value.length > prevCount) {
+      showSuccess(`已添加 ${items.value.length - prevCount} 个 PDF 到播放列表`)
+    }
   } catch (error) {
     showError(error)
   } finally {
@@ -101,8 +141,13 @@ async function addFolder() {
   loading.value = true
   clearNotice()
   try {
+    const prevCount = items.value.length
     items.value = (await PickFolder()) ?? []
-    successMessage.value = '目录中的 PDF 已扫描并加入列表'
+    if (items.value.length > prevCount) {
+      showSuccess(`目录扫描完成，新增 ${items.value.length - prevCount} 个 PDF`)
+    } else {
+      showSuccess('目录扫描完成')
+    }
   } catch (error) {
     showError(error)
   } finally {
@@ -112,14 +157,16 @@ async function addFolder() {
 
 async function scanTypedFolder() {
   if (!folderPath.value.trim()) {
-    errorMessage.value = '请先输入文件夹路径'
+    showError('请先输入文件夹路径')
     return
   }
   loading.value = true
   clearNotice()
   try {
+    const prevCount = items.value.length
     items.value = (await ScanFolder(folderPath.value.trim())) ?? []
-    successMessage.value = '文件夹扫描完成'
+    const added = Math.max(0, items.value.length - prevCount)
+    showSuccess(added > 0 ? `扫描完成，新增 ${added} 个 PDF` : '文件夹扫描完成')
   } catch (error) {
     showError(error)
   } finally {
@@ -128,28 +175,90 @@ async function scanTypedFolder() {
 }
 
 async function saveSettings(item: PDFItem) {
-  clearNotice()
-  try {
-    await UpdatePDFSettings(
-      item.id,
-      item.enabled,
-      Number(item.pageDuration),
-      Number(item.totalDuration),
-      item.timingMode
-    )
-    successMessage.value = `已保存「${item.name}」的设置`
-    await loadItems()
-  } catch (error) {
-    showError(error)
+  const existingTimer = saveTimers.get(item.id)
+  if (existingTimer) {
+    clearTimeout(existingTimer)
+    saveTimers.delete(item.id)
+  }
+
+  item.pageDuration = clampInt(Number(item.pageDuration), 1, 3600, 10)
+  item.totalDuration = clampInt(Number(item.totalDuration), 1, 86400, 60)
+  item.rotation = [0, 90, 180, 270].includes(Number(item.rotation)) ? Number(item.rotation) : 0
+
+  isSaving.value = true
+  saveHint.value = '正在保存…'
+  const task = (async () => {
+    try {
+      await UpdatePDFSettings(
+        item.id,
+        item.enabled,
+        item.pageDuration,
+        item.totalDuration,
+        item.timingMode,
+        item.rotation
+      )
+      saveHint.value = '已自动保存'
+      if (saveHintTimer) clearTimeout(saveHintTimer)
+      saveHintTimer = setTimeout(() => {
+        saveHint.value = ''
+      }, 2200)
+    } catch (error) {
+      saveHint.value = ''
+      showError(error)
+      await loadItems(true)
+    } finally {
+      inFlightSaves.delete(item.id)
+      isSaving.value = inFlightSaves.size > 0
+    }
+  })()
+  inFlightSaves.set(item.id, task)
+  await task
+}
+
+function scheduleSave(item: PDFItem) {
+  const existingTimer = saveTimers.get(item.id)
+  if (existingTimer) clearTimeout(existingTimer)
+  const rawValue = item.timingMode === 'page' ? item.pageDuration : item.totalDuration
+  if (String(rawValue ?? '').trim() === '') {
+    saveHint.value = '待保存…'
+    return
+  }
+  saveHint.value = '待保存…'
+  saveTimers.set(
+    item.id,
+    setTimeout(() => {
+      saveTimers.delete(item.id)
+      void saveSettings(item)
+    }, 450)
+  )
+}
+
+async function flushPendingSaves() {
+  const pendingIds = Array.from(saveTimers.keys())
+  for (const id of pendingIds) {
+    const timer = saveTimers.get(id)
+    if (timer) clearTimeout(timer)
+    saveTimers.delete(id)
+    const item = items.value.find(entry => entry.id === id)
+    if (item) await saveSettings(item)
+  }
+  if (inFlightSaves.size > 0) {
+    await Promise.all(Array.from(inFlightSaves.values()))
   }
 }
 
-async function removeItem(item: PDFItem) {
-  if (!window.confirm(`确定从播放列表移除「${item.name}」吗？\n不会删除硬盘上的原始 PDF。`)) return
+function askRemoveItem(item: PDFItem) {
+  pendingDeleteItem.value = item
+}
+
+async function confirmRemoveItem() {
+  const item = pendingDeleteItem.value
+  if (!item) return
+  pendingDeleteItem.value = null
   try {
     await DeletePDF(item.id)
     items.value = (await ListPDFs()) ?? []
-    successMessage.value = '已从播放列表移除，原文件未删除'
+    showSuccess(`已从列表移除「${item.name}」（原始文件未删除）`)
   } catch (error) {
     showError(error)
   }
@@ -166,7 +275,7 @@ async function moveItem(item: PDFItem, direction: number) {
 
 async function openPreview(item: PDFItem) {
   previewItem.value = item
-  previewRotation.value = 0
+  previewRotation.value = item.rotation
   previewPDF.value = null
   previewPage.value = 1
   previewTotalPages.value = 0
@@ -200,7 +309,7 @@ async function renderPreviewPage(pdf: pdfjsLib.PDFDocumentProxy, pageNumber: num
   if (!context) return
 
   const baseViewport = page.getViewport({ scale: 1, rotation: page.rotate + previewRotation.value })
-  const maxWidth = Math.max(320, Math.min(window.innerWidth - 160, 1100))
+  const maxWidth = Math.max(320, Math.min(window.innerWidth - 160, 1080))
   const maxHeight = Math.max(300, window.innerHeight - 210)
   const scale = Math.min(maxWidth / baseViewport.width, maxHeight / baseViewport.height)
   const viewport = page.getViewport({ scale, rotation: page.rotate + previewRotation.value })
@@ -264,8 +373,9 @@ async function loadScreens() {
 }
 
 async function startPlayback(screenId: string) {
+  await flushPendingSaves()
   if (enabledCount.value === 0) {
-    errorMessage.value = '请先启用至少一个 PDF 文件'
+    showError('请先启用至少一个 PDF 文件')
     return
   }
   try {
@@ -275,176 +385,303 @@ async function startPlayback(screenId: string) {
   }
 }
 
+function onGlobalKeydown(event: KeyboardEvent) {
+  if (event.key === 'Escape') {
+    if (pendingDeleteItem.value) pendingDeleteItem.value = null
+    else if (previewItem.value) closePreview()
+    return
+  }
+  if (!previewItem.value || previewLoading.value) return
+  if (event.key === 'ArrowLeft') void changePreviewPage(-1)
+  else if (event.key === 'ArrowRight') void changePreviewPage(1)
+  else if (event.key.toLowerCase() === 'r') void rotatePreview(90)
+}
+
 onMounted(() => {
+  window.addEventListener('keydown', onGlobalKeydown)
   void loadItems()
   void loadScreens()
 })
+
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onGlobalKeydown)
+  if (toastTimer) clearTimeout(toastTimer)
+  if (saveHintTimer) clearTimeout(saveHintTimer)
+  for (const timer of saveTimers.values()) clearTimeout(timer)
+  saveTimers.clear()
+  void previewLoadingTask?.destroy()
+  previewLoadingTask = null
+})
 </script>
+
 <template>
   <div class="app-shell">
     <header class="topbar">
       <div class="brand">
         <img class="brand-mark" src="/appicon.png" alt="PDFLoopPlayer 图标" />
-        <div>
-          <div class="brand-title">PDFLoopPlayer</div>
-          <div class="brand-subtitle">本地 PDF 播放列表</div>
+        <div class="brand-meta">
+          <span class="brand-title">PDFLoopPlayer</span>
+          <span class="status-chip"><span class="status-dot"></span>本地就绪</span>
         </div>
       </div>
-      <div class="top-actions">
-        <button class="btn btn-ghost theme-toggle" :aria-label="theme === 'dark' ? '切换到亮色主题' : '切换到暗色主题'" @click="toggleTheme">
-          <svg class="theme-toggle-icon" aria-hidden="true" focusable="false" viewBox="0 0 24 24">
-            <g v-if="theme === 'dark'">
-              <circle cx="12" cy="12" r="4" />
-              <path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5" />
-            </g>
-            <path v-else d="M20.9 13.35A9 9 0 0 1 10.65 3.1 9 9 0 1 0 20.9 13.35Z" />
+
+      <div class="topbar-right">
+        <div class="stats-pill" aria-label="播放列表概览">
+          <span>文件 <strong>{{ items.length }}</strong></span>
+          <span class="stats-sep">/</span>
+          <span>已启用 <strong>{{ enabledCount }}</strong></span>
+          <span class="stats-sep">/</span>
+          <span>共 <strong>{{ formatSize(totalSize) }}</strong></span>
+        </div>
+
+        <button class="btn btn-subtle" :disabled="loading" title="刷新列表" @click="loadItems(false)">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+            <path d="M21 3v6h-6" />
           </svg>
-          {{ theme === 'dark' ? '亮色主题' : '暗色主题' }}
+          刷新
         </button>
-        <button class="btn btn-ghost" :disabled="loading" @click="loadItems">刷新列表</button>
-        <button class="btn btn-primary" :disabled="loading" @click="addPDFs">添加 PDF</button>
+
+        <button
+          class="btn btn-subtle"
+          :aria-label="theme === 'dark' ? '切换到亮色主题' : '切换到暗色主题'"
+          :title="theme === 'dark' ? '切换到亮色主题' : '切换到暗色主题'"
+          @click="toggleTheme"
+        >
+          <svg v-if="theme === 'dark'" viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="12" r="4" />
+            <path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5" />
+          </svg>
+          <svg v-else viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M20.9 13.35A9 9 0 0 1 10.65 3.1 9 9 0 1 0 20.9 13.35Z" />
+          </svg>
+          {{ theme === 'dark' ? '亮色' : '暗色' }}
+        </button>
       </div>
     </header>
 
-    <main class="main-content">
-      <section class="intro">
-        <div>
-          <div class="eyebrow">第一阶段 · 文件与播放列表</div>
-          <h1>管理你的 PDF 播放列表</h1>
-          <p>添加本地 PDF，调整播放顺序和停留时长，并随时预览文件。</p>
-        </div>
-        <div class="stage-chip"><span class="pulse"></span> 本地运行</div>
-      </section>
-
-      <section class="stats-grid">
-        <div class="stat-card">
-          <span class="stat-label">PDF 文件</span>
-          <strong>{{ items.length }}</strong>
-          <span class="stat-hint">播放列表总数</span>
-        </div>
-        <div class="stat-card">
-          <span class="stat-label">已启用</span>
-          <strong>{{ enabledCount }}</strong>
-          <span class="stat-hint">参与播放的文件</span>
-        </div>
-        <div class="stat-card">
-          <span class="stat-label">文件总大小</span>
-          <strong>{{ formatSize(totalSize) }}</strong>
-          <span class="stat-hint">本地文件</span>
-        </div>
-      </section>
-
-      <section class="playback-panel panel">
-        <div class="panel-heading">
-          <div>
-            <h2>自动播放</h2>
-            <p>按列表顺序循环播放已启用 PDF，并根据每个文件的停留设置自动翻页。</p>
+    <main class="workspace">
+      <section class="command-deck">
+        <div class="deck-card">
+          <div class="deck-header">
+            <span class="deck-title">循环播放与投屏</span>
+            <span class="deck-hint">
+              {{ screens.length < 2 ? '当前仅检测到 1 个显示器，接入副屏后可点刷新' : `已检测到 ${screens.length} 个显示器` }}
+            </span>
           </div>
-          <div class="playback-actions">
-            <button class="btn btn-primary" :disabled="enabledCount === 0" @click="startPlayback('current')">当前屏幕全屏</button>
-            <select v-model="selectedScreenId" class="select-input" aria-label="选择播放显示器">
-              <option v-for="screen in screens" :key="screen.id" :value="screen.id">
-                {{ screen.name }}{{ screen.isPrimary ? '（主屏）' : '' }}
-              </option>
-            </select>
-            <button class="btn btn-outline" :disabled="enabledCount === 0 || !selectedScreenId" @click="startPlayback(selectedScreenId)">在所选屏幕新窗口播放</button>
-            <button class="icon-btn" title="刷新显示器列表" @click="loadScreens">刷新屏幕</button>
+          <div class="deck-row">
+            <button class="btn btn-primary" :disabled="enabledCount === 0" @click="startPlayback('current')">
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <polygon points="6 4 20 12 6 20 6 4" fill="currentColor" stroke="none" />
+              </svg>
+              当前屏幕全屏
+            </button>
+            <div class="screen-picker">
+              <select v-model="selectedScreenId" class="select-control" aria-label="选择播放显示器">
+                <option v-for="screen in screens" :key="screen.id" :value="screen.id">
+                  {{ screen.name }}{{ screen.isPrimary ? '（主屏）' : '' }}
+                </option>
+              </select>
+              <button
+                class="btn btn-secondary"
+                :disabled="enabledCount === 0 || !selectedScreenId"
+                @click="startPlayback(selectedScreenId)"
+              >
+                指定屏播放
+              </button>
+              <button class="icon-btn icon-btn-outline" title="刷新显示器列表" aria-label="刷新显示器列表" @click="loadScreens">
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+                  <path d="M21 3v6h-6" />
+                </svg>
+              </button>
+            </div>
           </div>
         </div>
-        <div v-if="screens.length < 2" class="screen-hint">当前只检测到一个显示器；连接第二屏后点击“刷新屏幕”即可选择。</div>
-      </section>
-      <section class="import-panel panel">
-        <div class="panel-heading">
-          <div>
-            <h2>导入 PDF</h2>
-            <p>可选择多个 PDF，也可扫描文件夹中的第一层文件。</p>
+
+        <div class="deck-card">
+          <div class="deck-header">
+            <span class="deck-title">导入 PDF</span>
+            <span class="deck-hint">仅读取本地路径，不复制或修改原文件</span>
           </div>
-          <button class="btn btn-outline" :disabled="loading" @click="addFolder">选择文件夹</button>
-        </div>
-        <div class="folder-row">
-          <input
-            v-model="folderPath"
-            class="text-input"
-            placeholder="输入文件夹路径，例如 D:\资料\公告"
-            @keyup.enter="scanTypedFolder"
-          />
-          <button class="btn btn-dark" :disabled="loading" @click="scanTypedFolder">扫描目录</button>
+          <div class="deck-row">
+            <button class="btn btn-secondary" :disabled="loading" @click="addPDFs">
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                <path d="M14 2v6h6M12 18v-6M9 15h6" />
+              </svg>
+              添加 PDF
+            </button>
+            <button class="btn btn-secondary" :disabled="loading" @click="addFolder">
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
+              </svg>
+              选文件夹
+            </button>
+            <div class="folder-input-group">
+              <input
+                v-model="folderPath"
+                class="input-control"
+                placeholder="输入目录路径，如 D:\资料\公告"
+                @keyup.enter="scanTypedFolder"
+              />
+              <button class="btn btn-subtle" :disabled="loading" @click="scanTypedFolder">扫描</button>
+            </div>
+          </div>
         </div>
       </section>
 
-      <div v-if="errorMessage" class="notice notice-error">{{ errorMessage }}</div>
-      <div v-if="successMessage" class="notice notice-success">{{ successMessage }}</div>
-
-      <section class="list-panel panel">
-        <div class="panel-heading list-heading">
-          <div>
-            <h2>播放列表 <span class="count-pill">{{ items.length }}</span></h2>
-            <p>调整文件顺序和启用状态，设置每页或整个 PDF 的播放时长。</p>
+      <section class="playlist-card">
+        <div class="playlist-header">
+          <div class="playlist-title-group">
+            <h2>播放列表</h2>
+            <span class="badge-count">{{ enabledCount }} / {{ items.length }} 已启用</span>
+            <span v-if="saveHint" class="autosave-hint" :class="{ saving: isSaving }">{{ saveHint }}</span>
+            <span v-else class="autosave-hint">调整规则或旋转后将自动保存</span>
           </div>
-          <input v-model="filterText" class="search-input" placeholder="搜索文件名或路径" />
+
+          <div class="search-box">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <circle cx="11" cy="11" r="7" />
+              <path d="m20 20-3.5-3.5" />
+            </svg>
+            <input v-model="filterText" class="input-control" placeholder="搜索文件名或路径" />
+            <button v-if="filterText" class="search-clear" title="清空搜索" aria-label="清空搜索" @click="filterText = ''">×</button>
+          </div>
         </div>
 
-        <div v-if="loading" class="empty-state">正在处理…</div>
+        <div v-if="loading && items.length === 0" class="empty-state">
+          <strong>正在加载播放列表…</strong>
+        </div>
+
         <div v-else-if="filteredItems.length === 0" class="empty-state">
-          <div class="empty-icon">PDF</div>
+          <div class="empty-badge">PDF</div>
           <strong>{{ items.length ? '没有匹配的文件' : '播放列表还是空的' }}</strong>
-          <span>{{ items.length ? '尝试更换搜索关键词' : '添加 PDF 文件或选择文件夹开始使用' }}</span>
-          <button v-if="!items.length" class="btn btn-primary" @click="addPDFs">添加第一个 PDF</button>
+          <span>{{ items.length ? '尝试更换或清空搜索关键词' : '点击上方“添加 PDF”或“选文件夹”即可开始配置轮播' }}</span>
+          <div class="empty-actions">
+            <button v-if="!items.length" class="btn btn-primary" @click="addPDFs">添加第一个 PDF</button>
+            <button v-else class="btn btn-secondary" @click="filterText = ''">清空搜索</button>
+          </div>
         </div>
 
         <div v-else class="table-wrap">
-          <table>
+          <table class="playlist-table">
             <thead>
               <tr>
-                <th class="order-col">顺序</th>
+                <th class="col-order">#</th>
                 <th>文件</th>
-                <th>播放规则</th>
+                <th>播放时长</th>
+                <th>旋转角度</th>
                 <th>启用</th>
-                <th class="actions-col">操作</th>
+                <th class="col-actions">操作</th>
               </tr>
             </thead>
             <tbody>
-              <tr v-for="(item, index) in filteredItems" :key="item.id">
-                <td><span class="order-number">{{ String(index + 1).padStart(2, '0') }}</span></td>
+              <tr v-for="(item, index) in filteredItems" :key="item.id" :class="{ 'row-disabled': !item.enabled }">
+                <td class="col-order">
+                  <span class="order-num">{{ String(index + 1).padStart(2, '0') }}</span>
+                </td>
                 <td>
                   <div class="file-cell">
-                    <div class="pdf-icon">PDF</div>
-                    <div class="file-info">
-                      <strong>{{ item.name }}</strong>
-                      <span :title="item.path">{{ item.path }}</span>
-                      <small>{{ formatSize(item.fileSize) }}</small>
+                    <div class="pdf-badge">PDF</div>
+                    <div class="file-meta">
+                      <span class="file-name" :title="item.name">{{ item.name }}</span>
+                      <div class="file-sub">
+                        <span class="file-path" :title="item.path">{{ item.path }}</span>
+                        <span class="file-size">{{ formatSize(item.fileSize) }}</span>
+                      </div>
                     </div>
                   </div>
                 </td>
                 <td>
-                  <div class="rule-cell">
-                    <select v-model="item.timingMode" class="select-input">
+                  <div class="timing-group">
+                    <select v-model="item.timingMode" class="select-control" aria-label="计时模式" @change="saveSettings(item)">
                       <option value="page">每页停留</option>
-                      <option value="document">整个 PDF 时长</option>
+                      <option value="document">总时长</option>
                     </select>
-                    <label v-if="item.timingMode === 'page'" class="duration-input">
-                      <input v-model.number="item.pageDuration" type="number" min="1" max="3600" />
-                      <span>秒 / 页</span>
+                    <label v-if="item.timingMode === 'page'" class="duration-box">
+                      <input
+                        v-model.number="item.pageDuration"
+                        type="number"
+                        min="1"
+                        max="3600"
+                        aria-label="每页停留秒数"
+                        @input="scheduleSave(item)"
+                        @change="saveSettings(item)"
+                        @keyup.enter="saveSettings(item)"
+                      />
+                      <span>秒/页</span>
                     </label>
-                    <label v-else class="duration-input">
-                      <input v-model.number="item.totalDuration" type="number" min="1" max="86400" />
-                      <span>秒 / 文件</span>
+                    <label v-else class="duration-box">
+                      <input
+                        v-model.number="item.totalDuration"
+                        type="number"
+                        min="1"
+                        max="86400"
+                        aria-label="整个文件播放秒数"
+                        @input="scheduleSave(item)"
+                        @change="saveSettings(item)"
+                        @keyup.enter="saveSettings(item)"
+                      />
+                      <span>秒/文件</span>
                     </label>
                   </div>
                 </td>
                 <td>
-                  <label class="switch">
+                  <select
+                    v-model.number="item.rotation"
+                    class="select-control rotation-select"
+                    aria-label="PDF 旋转角度"
+                    @change="saveSettings(item)"
+                  >
+                    <option :value="0">0°（不旋转）</option>
+                    <option :value="90">顺时针 90°</option>
+                    <option :value="180">180°</option>
+                    <option :value="270">顺时针 270°</option>
+                  </select>
+                </td>
+                <td>
+                  <label class="switch" :title="item.enabled ? '点击停用' : '点击启用'">
                     <input v-model="item.enabled" type="checkbox" @change="saveSettings(item)" />
                     <span class="slider"></span>
                   </label>
                 </td>
                 <td>
                   <div class="row-actions">
-                    <button class="icon-btn move-btn" title="上移" aria-label="上移" :disabled="index === 0" @click="moveItem(item, -1)"><svg aria-hidden="true" viewBox="0 0 20 20"><path d="M10 3 4 9h3v8h6V9h3z" /></svg><span>上移</span></button>
-                    <button class="icon-btn move-btn" title="下移" aria-label="下移" :disabled="index === filteredItems.length - 1" @click="moveItem(item, 1)"><svg aria-hidden="true" viewBox="0 0 20 20"><path d="m10 17 6-6h-3V3H7v8H4z" /></svg><span>下移</span></button>
-                    <button class="icon-btn preview-btn" title="预览 PDF" @click="openPreview(item)">预览</button>
-                    <button class="icon-btn danger-btn" title="从列表移除" @click="removeItem(item)">删除</button>
-                    <button class="icon-btn save-btn" title="保存播放设置" @click="saveSettings(item)">保存</button>
+                    <button
+                      class="icon-btn"
+                      :title="isFiltered ? '清空搜索后可调整顺序' : '上移'"
+                      aria-label="上移"
+                      :disabled="index === 0 || isFiltered"
+                      @click="moveItem(item, -1)"
+                    >
+                      <svg viewBox="0 0 24 24" aria-hidden="true">
+                        <path d="m18 15-6-6-6 6" />
+                      </svg>
+                    </button>
+                    <button
+                      class="icon-btn"
+                      :title="isFiltered ? '清空搜索后可调整顺序' : '下移'"
+                      aria-label="下移"
+                      :disabled="index === filteredItems.length - 1 || isFiltered"
+                      @click="moveItem(item, 1)"
+                    >
+                      <svg viewBox="0 0 24 24" aria-hidden="true">
+                        <path d="m6 9 6 6 6-6" />
+                      </svg>
+                    </button>
+                    <button class="icon-btn" title="预览 PDF" @click="openPreview(item)">
+                      <svg viewBox="0 0 24 24" aria-hidden="true">
+                        <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z" />
+                        <circle cx="12" cy="12" r="3" />
+                      </svg>
+                      预览
+                    </button>
+                    <button class="icon-btn icon-btn-danger" title="从播放列表移除" aria-label="从播放列表移除" @click="askRemoveItem(item)">
+                      <svg viewBox="0 0 24 24" aria-hidden="true">
+                        <path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6" />
+                      </svg>
+                    </button>
                   </div>
                 </td>
               </tr>
@@ -453,35 +690,88 @@ onMounted(() => {
         </div>
       </section>
 
-      <footer class="footer">
-        <span>PDFLoopPlayer · 作者 <a href="https://github.com/userfhy" target="_blank" rel="noopener noreferrer">userfhy</a> · <a href="https://github.com/userfhy/PDFLoopPlayer" target="_blank" rel="noopener noreferrer">GitHub 开源仓库</a> · <a href="https://github.com/userfhy/PDFLoopPlayer/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">MIT License</a></span>
-        <span>第一阶段：文件管理与 PDF 预览</span>
+      <footer class="app-footer">
+        <span>
+          PDFLoopPlayer v{{ appVersion }} · 作者
+          <a href="https://github.com/userfhy" @click.prevent="openExternalLink('https://github.com/userfhy')">userfhy</a>
+          ·
+          <a href="https://github.com/userfhy/PDFLoopPlayer" @click.prevent="openExternalLink('https://github.com/userfhy/PDFLoopPlayer')">GitHub</a>
+          ·
+          <a href="https://github.com/userfhy/PDFLoopPlayer/blob/main/LICENSE" @click.prevent="openExternalLink('https://github.com/userfhy/PDFLoopPlayer/blob/main/LICENSE')">MIT License</a>
+        </span>
+        <span>本地数据库保存播放列表与参数，PDF 文件保留在原路径</span>
       </footer>
     </main>
 
-    <div v-if="previewItem" class="preview-overlay" @click.self="closePreview">
-      <div class="preview-window">
+    <div class="toast-stack" aria-live="polite">
+      <div v-if="errorMessage" class="toast toast-error">
+        <span>{{ errorMessage }}</span>
+        <button class="toast-close" aria-label="关闭提示" @click="clearNotice">×</button>
+      </div>
+      <div v-if="successMessage" class="toast toast-success">
+        <span>{{ successMessage }}</span>
+        <button class="toast-close" aria-label="关闭提示" @click="clearNotice">×</button>
+      </div>
+    </div>
+
+    <div v-if="pendingDeleteItem" class="modal-overlay" @click.self="pendingDeleteItem = null">
+      <div class="confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
+        <h3 id="confirm-title">移除播放列表项</h3>
+        <p>确定从播放列表中移除「{{ pendingDeleteItem.name }}」吗？仅移除播放记录，不会删除硬盘上的原始 PDF 文件。</p>
+        <div class="confirm-actions">
+          <button class="btn btn-secondary" @click="pendingDeleteItem = null">取消</button>
+          <button class="btn btn-danger" @click="confirmRemoveItem">确认移除</button>
+        </div>
+      </div>
+    </div>
+
+    <div v-if="previewItem" class="modal-overlay" @click.self="closePreview">
+      <div class="preview-window" role="dialog" aria-modal="true">
         <header class="preview-header">
-          <div>
+          <div class="preview-title">
             <strong>{{ previewItem.name }}</strong>
             <span>PDF 预览</span>
           </div>
-          <button class="close-btn" aria-label="关闭预览" @click="closePreview">×</button>
+          <button class="icon-btn" aria-label="关闭预览" title="关闭 (Esc)" @click="closePreview">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M18 6 6 18M6 6l12 12" />
+            </svg>
+          </button>
         </header>
         <div class="preview-content">
           <div v-if="previewLoading" class="preview-loading">正在渲染 PDF…</div>
           <canvas ref="previewCanvas"></canvas>
         </div>
         <footer class="preview-footer">
-          <button class="btn btn-outline" :disabled="previewLoading" @click="rotatePreview(-90)">左旋转</button>
-          <button class="btn btn-outline" :disabled="previewPage <= 1 || previewLoading" @click="changePreviewPage(-1)">上一页</button>
-          <span>Page {{ previewPage }} / {{ previewTotalPages }} ? {{ previewRotation }}?</span>
-          <button class="btn btn-outline" :disabled="previewPage >= previewTotalPages || previewLoading" @click="changePreviewPage(1)">下一页</button>
-          <button class="btn btn-outline" :disabled="previewLoading" @click="rotatePreview(90)">右旋转</button>
+          <button class="btn btn-secondary" :disabled="previewLoading" title="逆时针旋转 90°" @click="rotatePreview(-90)">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+              <path d="M3 3v5h5" />
+            </svg>
+            左旋转
+          </button>
+          <button class="btn btn-secondary" :disabled="previewPage <= 1 || previewLoading" title="上一页 (←)" @click="changePreviewPage(-1)">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="m15 18-6-6 6-6" />
+            </svg>
+            上一页
+          </button>
+          <span class="preview-page-info">第 {{ previewPage }} / {{ previewTotalPages }} 页 · {{ previewRotation }}°</span>
+          <button class="btn btn-secondary" :disabled="previewPage >= previewTotalPages || previewLoading" title="下一页 (→)" @click="changePreviewPage(1)">
+            下一页
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="m9 18 6-6-6-6" />
+            </svg>
+          </button>
+          <button class="btn btn-secondary" :disabled="previewLoading" title="顺时针旋转 90° (R)" @click="rotatePreview(90)">
+            右旋转
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M21 12a9 9 0 1 1-3-6.7L21 8" />
+              <path d="M21 3v5h-5" />
+            </svg>
+          </button>
         </footer>
       </div>
     </div>
   </div>
 </template>
-
-

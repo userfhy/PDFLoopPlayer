@@ -83,9 +83,9 @@ npm run dev
 
 ## GitHub Actions 发布
 
-仓库的 `.github/workflows/release.yml` 仅由 GitHub Actions 页面中的 **Run workflow** 手动触发，不会在 push 或 PR 时自动发布。选择要发布的分支/提交，并输入不带 `v` 的稳定三段版本号（例如 `1.2.3`），工作流将生成带版本信息的 Windows x64 NSIS 用户级安装包，创建 `v1.2.3` GitHub Release，并上传安装包。
+程序版本统一记录在仓库根目录的 `VERSION` 文件中，前端页脚会自动显示该版本。发布前先将 `VERSION` 更新为新的稳定三段版本号（例如 `1.2.3`）并提交；工作流会直接读取它，不需要在运行时再次输入版本号。
 
-同一版本、同一提交可重复运行；安装包会在对应 Release 中覆盖更新。为避免 Release 标签与构建源码不一致，若同名标签已指向其他提交，工作流会停止，请改用新版本号。GitHub 仓库需允许 Actions 使用 `contents: write` 权限发布 Release。
+仓库的 `.github/workflows/release.yml` 仅由 GitHub Actions 页面中的 **Run workflow** 手动触发，不会在 push 或 PR 时自动发布。工作流会自动生成并更新 GitHub Release changelog，构建 Windows x64 NSIS 用户级安装包，并以 `v` 加 `VERSION` 的值创建 Release（例如 `v1.2.3`）。同一版本、同一提交可重复运行；安装包会在对应 Release 中覆盖更新。若同名标签已指向其他提交，工作流会停止，请先更新 `VERSION` 并提交。GitHub 仓库需允许 Actions 使用 `contents: write` 权限发布 Release。
 ## 构建与检查
 
 在项目根目录构建 Windows 应用：

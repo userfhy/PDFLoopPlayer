@@ -27,10 +27,12 @@ const rotations = new Map<string, number>()
 let timer: ReturnType<typeof setTimeout> | undefined
 let controlsTimer: ReturnType<typeof setTimeout> | undefined
 let remainingMs = 0
+let totalDurationMs = 0
 let deadline = 0
 
 const currentItem = computed(() => playlist.value[itemIndex.value] ?? null)
 const secondsUntilAdvance = ref(0)
+const progressPercent = ref(0)
 let countdown: ReturnType<typeof setInterval> | undefined
 
 function clearSchedule() {
@@ -47,15 +49,27 @@ function durationForPage(item: PDFItem, pages: number) {
   return Math.max(1, seconds) * 1000
 }
 
-function scheduleNext(duration = durationForPage(currentItem.value!, totalPages.value)) {
+function updateCountdownState() {
+  const leftMs = paused.value ? remainingMs : Math.max(0, deadline - Date.now())
+  secondsUntilAdvance.value = Math.max(0, Math.ceil(leftMs / 1000))
+  if (totalDurationMs > 0) {
+    const elapsed = Math.min(totalDurationMs, Math.max(0, totalDurationMs - leftMs))
+    progressPercent.value = Math.round((elapsed / totalDurationMs) * 100)
+  } else {
+    progressPercent.value = 0
+  }
+}
+
+function scheduleNext(duration = durationForPage(currentItem.value!, totalPages.value), resetTotal = true) {
   clearSchedule()
   if (paused.value || !currentItem.value) return
+  if (resetTotal || totalDurationMs <= 0) {
+    totalDurationMs = duration
+  }
   remainingMs = duration
   deadline = Date.now() + duration
-  secondsUntilAdvance.value = Math.ceil(duration / 1000)
-  countdown = setInterval(() => {
-    secondsUntilAdvance.value = Math.max(0, Math.ceil((deadline - Date.now()) / 1000))
-  }, 250)
+  updateCountdownState()
+  countdown = setInterval(updateCountdownState, 200)
   timer = setTimeout(() => void nextPage(), duration)
 }
 
@@ -68,7 +82,7 @@ async function renderPage() {
   const base = page.getViewport({ scale: 1, rotation })
   const viewportWidth = window.innerWidth
   const viewportHeight = window.innerHeight
-  const safeHeight = Math.max(1, viewportHeight - 88)
+  const safeHeight = Math.max(1, viewportHeight - 92)
   const widthScale = viewportWidth / base.width
   const heightScale = viewportHeight / base.height
   let scale: number
@@ -140,7 +154,7 @@ async function loadAt(startIndex: number): Promise<boolean> {
       pdfDocument.value = pdf
       totalPages.value = pdf.numPages
       pageNumber.value = 1
-      currentRotation.value = rotations.get(item.id) ?? 0
+      currentRotation.value = rotations.get(item.id) ?? item.rotation
       await renderPage()
       loading.value = false
       scheduleNext()
@@ -206,9 +220,10 @@ function togglePause() {
     remainingMs = Math.max(0, deadline - Date.now())
     paused.value = true
     clearSchedule()
+    updateCountdownState()
   } else {
     paused.value = false
-    scheduleNext(remainingMs || 1000)
+    scheduleNext(remainingMs || 1000, false)
   }
 }
 
@@ -283,35 +298,80 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <main class="playback-view" @mousemove="showControls">
+  <main class="playback-view" :class="{ 'playback-cursor-hidden': !controlsVisible }" @mousemove="showControls">
     <div class="playback-stage" :class="{ 'playback-stage-safe': controlsVisible && (fitMode === 'fit' || fitMode === 'height') }">
       <canvas ref="canvas" class="playback-canvas"></canvas>
       <div v-if="loading" class="playback-loading">正在加载 / 渲染 PDF…</div>
       <div v-if="errorMessage" class="playback-error">{{ errorMessage }}</div>
     </div>
+
     <transition name="controls-fade">
-      <nav v-if="controlsVisible" class="playback-toolbar" aria-label="播放控制">
-        <div class="playback-current">
-          <strong>{{ currentItem?.name ?? 'PDFLoopPlayer' }}</strong>
-          <span>{{ currentItem ? `第 ${pageNumber} / ${totalPages} 页` : errorMessage }}</span>
+      <nav v-if="controlsVisible" class="playback-pill" aria-label="播放控制">
+        <div class="playback-progress-track">
+          <div class="playback-progress-bar" :style="{ width: `${progressPercent}%` }"></div>
         </div>
+
+        <div class="playback-current">
+          <strong :title="currentItem?.name">{{ currentItem?.name ?? 'PDFLoopPlayer' }}</strong>
+          <div class="playback-meta">
+            <span>{{ currentItem ? `第 ${pageNumber} / ${totalPages} 页` : errorMessage }}</span>
+            <span v-if="currentItem" class="playback-countdown-pill">
+              {{ paused ? '已暂停' : `${secondsUntilAdvance}s 后翻页` }}
+            </span>
+          </div>
+        </div>
+
         <div class="playback-buttons">
           <label class="fit-mode-control">
-            <span>页面显示</span>
+            <span>显示</span>
             <select v-model="fitMode" aria-label="PDF 页面显示模式" @change="renderPage">
-              <option value="fit">自适应（完整显示）</option>
-              <option value="fill">铺满全屏（可能裁边）</option>
-              <option value="stretch">拉伸铺满（可能变形）</option>
+              <option value="fit">自适应（完整）</option>
+              <option value="fill">铺满全屏</option>
+              <option value="stretch">拉伸铺满</option>
               <option value="width">适应宽度</option>
               <option value="height">适应高度</option>
             </select>
           </label>
-          <button title="上一页 page (Left)" @click="previousPage">上一页</button>
-          <button class="playback-primary" @click="togglePause">{{ paused ? '继续播放' : '暂停' }}</button>
-          <button title="下一页 page (Right)" @click="nextPage">下一页</button>
-          <button title="?????" @click="rotate(-90)">左旋转</button>
-          <button title="????? (R)" @click="rotate(90)">右旋转</button>
-          <span class="playback-countdown">{{ paused ? '已暂停' : `${secondsUntilAdvance}s` }}</span>
+
+          <button title="上一页 (← / PageUp)" @click="previousPage">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="m15 18-6-6 6-6" />
+            </svg>
+            上一页
+          </button>
+
+          <button class="playback-primary" title="暂停 / 继续 (Space)" @click="togglePause">
+            <svg v-if="paused" viewBox="0 0 24 24" aria-hidden="true">
+              <polygon points="7 5 19 12 7 19 7 5" fill="currentColor" stroke="none" />
+            </svg>
+            <svg v-else viewBox="0 0 24 24" aria-hidden="true">
+              <rect x="6" y="5" width="4" height="14" rx="1" fill="currentColor" stroke="none" />
+              <rect x="14" y="5" width="4" height="14" rx="1" fill="currentColor" stroke="none" />
+            </svg>
+            {{ paused ? '继续' : '暂停' }}
+          </button>
+
+          <button title="下一页 (→ / PageDown)" @click="nextPage">
+            下一页
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="m9 18 6-6-6-6" />
+            </svg>
+          </button>
+
+          <button title="逆时针旋转 90°" aria-label="左旋转 90°" @click="rotate(-90)">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+              <path d="M3 3v5h5" />
+            </svg>
+          </button>
+
+          <button title="顺时针旋转 90° (R)" aria-label="右旋转 90°" @click="rotate(90)">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M21 12a9 9 0 1 1-3-6.7L21 8" />
+              <path d="M21 3v5h-5" />
+            </svg>
+          </button>
+
           <button class="playback-exit" title="退出播放 (Esc)" @click="ClosePlaybackWindow">退出</button>
         </div>
       </nav>

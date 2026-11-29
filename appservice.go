@@ -27,6 +27,7 @@ type PDFItem struct {
 	SortOrder     int    `json:"sortOrder"`
 	FileSize      int64  `json:"fileSize"`
 	ModifiedAt    string `json:"modifiedAt"`
+	Rotation      int    `json:"rotation"`
 }
 
 type ScreenOption struct {
@@ -88,12 +89,43 @@ func (s *AppService) initDB() error {
 			timing_mode TEXT NOT NULL DEFAULT 'page',
 			sort_order INTEGER NOT NULL DEFAULT 0,
 			file_size INTEGER NOT NULL DEFAULT 0,
-			modified_at TEXT NOT NULL DEFAULT ''
+			modified_at TEXT NOT NULL DEFAULT '',
+			rotation INTEGER NOT NULL DEFAULT 0
 		);
 		CREATE INDEX IF NOT EXISTS idx_pdf_items_sort ON pdf_items(sort_order);
 	`)
 	if err != nil {
 		return fmt.Errorf("初始化数据库表失败: %w", err)
+	}
+
+	rows, err := s.db.Query(`PRAGMA table_info(pdf_items)`)
+	if err != nil {
+		return fmt.Errorf("检查播放列表数据库结构失败: %w", err)
+	}
+	hasRotation := false
+	for rows.Next() {
+		var cid, notNull, primaryKey int
+		var name, columnType string
+		var defaultValue any
+		if err := rows.Scan(&cid, &name, &columnType, &notNull, &defaultValue, &primaryKey); err != nil {
+			rows.Close()
+			return fmt.Errorf("读取播放列表数据库结构失败: %w", err)
+		}
+		if name == "rotation" {
+			hasRotation = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return fmt.Errorf("读取播放列表数据库结构失败: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("关闭数据库结构查询失败: %w", err)
+	}
+	if !hasRotation {
+		if _, err := s.db.Exec(`ALTER TABLE pdf_items ADD COLUMN rotation INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return fmt.Errorf("升级播放列表数据库失败: %w", err)
+		}
 	}
 	return nil
 }
@@ -110,7 +142,7 @@ func newID() (string, error) {
 func (s *AppService) ListPDFs() ([]PDFItem, error) {
 	rows, err := s.db.Query(`
 		SELECT id, path, name, enabled, page_duration, total_duration,
-		       timing_mode, sort_order, file_size, modified_at
+		       timing_mode, sort_order, file_size, modified_at, rotation
 		FROM pdf_items ORDER BY sort_order ASC, name COLLATE NOCASE ASC
 	`)
 	if err != nil {
@@ -125,7 +157,7 @@ func (s *AppService) ListPDFs() ([]PDFItem, error) {
 		if err := rows.Scan(
 			&item.ID, &item.Path, &item.Name, &enabled,
 			&item.PageDuration, &item.TotalDuration, &item.TimingMode,
-			&item.SortOrder, &item.FileSize, &item.ModifiedAt,
+			&item.SortOrder, &item.FileSize, &item.ModifiedAt, &item.Rotation,
 		); err != nil {
 			return nil, err
 		}
@@ -251,7 +283,7 @@ func (s *AppService) addPDFPaths(paths []string) error {
 	return nil
 }
 
-func (s *AppService) UpdatePDFSettings(id string, enabled bool, pageDuration int, totalDuration int, timingMode string) error {
+func (s *AppService) UpdatePDFSettings(id string, enabled bool, pageDuration int, totalDuration int, timingMode string, rotation int) error {
 	if pageDuration < 1 || pageDuration > 3600 {
 		return fmt.Errorf("每页停留时间必须在 1 到 3600 秒之间")
 	}
@@ -261,15 +293,18 @@ func (s *AppService) UpdatePDFSettings(id string, enabled bool, pageDuration int
 	if timingMode != "page" && timingMode != "document" {
 		return fmt.Errorf("不支持的计时模式")
 	}
+	if rotation != 0 && rotation != 90 && rotation != 180 && rotation != 270 {
+		return fmt.Errorf("旋转角度必须为 0、90、180 或 270 度")
+	}
 	enabledInt := 0
 	if enabled {
 		enabledInt = 1
 	}
 	result, err := s.db.Exec(`
 		UPDATE pdf_items
-		SET enabled=?, page_duration=?, total_duration=?, timing_mode=?
+		SET enabled=?, page_duration=?, total_duration=?, timing_mode=?, rotation=?
 		WHERE id=?
-	`, enabledInt, pageDuration, totalDuration, timingMode, id)
+	`, enabledInt, pageDuration, totalDuration, timingMode, rotation, id)
 	if err != nil {
 		return err
 	}

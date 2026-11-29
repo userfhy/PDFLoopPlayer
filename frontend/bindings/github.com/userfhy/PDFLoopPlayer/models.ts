@@ -12,6 +12,7 @@ export interface PDFItem {
     "sortOrder": number;
     "fileSize": number;
     "modifiedAt": string;
+    "rotation": number;
 }
 
 export interface ScreenOption {

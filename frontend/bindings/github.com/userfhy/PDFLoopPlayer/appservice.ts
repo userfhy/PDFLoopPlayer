@@ -84,6 +84,6 @@ export function ScanFolder(folder: string): $CancellablePromise<$models.PDFItem[
     return $Call.ByID(1425450507, folder);
 }
 
-export function UpdatePDFSettings(id: string, enabled: boolean, pageDuration: number, totalDuration: number, timingMode: string): $CancellablePromise<void> {
-    return $Call.ByID(3296957998, id, enabled, pageDuration, totalDuration, timingMode);
+export function UpdatePDFSettings(id: string, enabled: boolean, pageDuration: number, totalDuration: number, timingMode: string, rotation: number): $CancellablePromise<void> {
+    return $Call.ByID(3296957998, id, enabled, pageDuration, totalDuration, timingMode, rotation);
 }
