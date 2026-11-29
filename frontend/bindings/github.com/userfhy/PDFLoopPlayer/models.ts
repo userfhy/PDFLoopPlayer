@@ -5,6 +5,7 @@ export interface PDFItem {
     "id": string;
     "path": string;
     "name": string;
+    "mediaType": string;
     "enabled": boolean;
     "pageDuration": number;
     "totalDuration": number;
@@ -13,6 +14,31 @@ export interface PDFItem {
     "fileSize": number;
     "modifiedAt": string;
     "rotation": number;
+}
+
+export interface PlaybackSettings {
+    "playMode": string;
+    "repeatMode": string;
+}
+
+export interface PlaybackState {
+    "active": boolean;
+    "remote": boolean;
+    "screenName": string;
+    "itemName": string;
+    "itemIndex": number;
+    "totalItems": number;
+    "pageNumber": number;
+    "totalPages": number;
+    "mediaType": string;
+    "playMode": string;
+    "repeatMode": string;
+    "fitMode": string;
+    "paused": boolean;
+    "secondsLeft": number;
+    "progress": number;
+    "rotation": number;
+    "errorMessage": string;
 }
 
 export interface ScreenOption {

@@ -80,13 +80,17 @@ jobs:
         shell: pwsh
         run: wails3 task windows:package INSTALL_SCOPE=user
 
-      - name: Verify installer
+      - name: Name and verify installer
         shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ steps.version.outputs.value }}
         run: |
-          $installer = 'bin/pdfloopplayer-amd64-installer.exe'
-          if (-not (Test-Path -LiteralPath $installer)) {
-            throw "Expected installer not found: $installer"
+          $source = 'bin/pdfloopplayer-amd64-installer.exe'
+          $installer = "bin/pdfloopplayer-$env:RELEASE_VERSION-amd64-installer.exe"
+          if (-not (Test-Path -LiteralPath $source)) {
+            throw "Expected installer not found: $source"
           }
+          Move-Item -LiteralPath $source -Destination $installer -Force
           Get-Item -LiteralPath $installer | Select-Object FullName, Length
 
       - name: Create or update GitHub Release
@@ -118,5 +122,6 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "Could not update release notes for $tag" }
           }
 
-          gh release upload $tag 'bin/pdfloopplayer-amd64-installer.exe' --clobber
+          $installer = "bin/pdfloopplayer-$env:RELEASE_VERSION-amd64-installer.exe"
+          gh release upload $tag $installer --clobber
           if ($LASTEXITCODE -ne 0) { throw "Could not upload installer to release $tag" }

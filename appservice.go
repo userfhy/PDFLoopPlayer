@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
+	"github.com/wailsapp/wails/v3/pkg/events"
 	_ "modernc.org/sqlite"
 )
 
@@ -20,6 +21,7 @@ type PDFItem struct {
 	ID            string `json:"id"`
 	Path          string `json:"path"`
 	Name          string `json:"name"`
+	MediaType     string `json:"mediaType"`
 	Enabled       bool   `json:"enabled"`
 	PageDuration  int    `json:"pageDuration"`
 	TotalDuration int    `json:"totalDuration"`
@@ -36,10 +38,44 @@ type ScreenOption struct {
 	IsPrimary bool   `json:"isPrimary"`
 }
 
+type PlaybackSettings struct {
+	PlayMode   string `json:"playMode"`
+	RepeatMode string `json:"repeatMode"`
+}
+
+type PlaybackState struct {
+	Active       bool   `json:"active"`
+	Remote       bool   `json:"remote"`
+	ScreenName   string `json:"screenName"`
+	ItemName     string `json:"itemName"`
+	ItemIndex    int    `json:"itemIndex"`
+	TotalItems   int    `json:"totalItems"`
+	PageNumber   int    `json:"pageNumber"`
+	TotalPages   int    `json:"totalPages"`
+	MediaType    string `json:"mediaType"`
+	PlayMode     string `json:"playMode"`
+	RepeatMode   string `json:"repeatMode"`
+	FitMode      string `json:"fitMode"`
+	Paused       bool   `json:"paused"`
+	SecondsLeft  int    `json:"secondsLeft"`
+	Progress     int    `json:"progress"`
+	Rotation     int    `json:"rotation"`
+	ErrorMessage string `json:"errorMessage"`
+}
+
+type PlaybackCommand struct {
+	Action string `json:"action"`
+	Value  string `json:"value"`
+}
+
 type AppService struct {
-	db           *sql.DB
-	app          *application.App
-	playbackLock sync.Mutex
+	db              *sql.DB
+	app             *application.App
+	mainWindow      application.Window
+	playbackLock    sync.Mutex
+	stateLock       sync.Mutex
+	playbackState   PlaybackState
+	playbackSession uint64
 }
 
 func NewAppService() (*AppService, error) {
@@ -70,6 +106,25 @@ func (s *AppService) setApplication(app *application.App) {
 	s.app = app
 }
 
+func (s *AppService) setMainWindow(window application.Window) {
+	s.mainWindow = window
+}
+
+func mediaTypeForPath(path string) string {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".pdf":
+		return "pdf"
+	case ".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".svg", ".avif":
+		return "image"
+	default:
+		return ""
+	}
+}
+
+func isSupportedMediaPath(path string) bool {
+	return mediaTypeForPath(path) != ""
+}
+
 func (s *AppService) close() error {
 	if s.db != nil {
 		return s.db.Close()
@@ -93,6 +148,10 @@ func (s *AppService) initDB() error {
 			rotation INTEGER NOT NULL DEFAULT 0
 		);
 		CREATE INDEX IF NOT EXISTS idx_pdf_items_sort ON pdf_items(sort_order);
+		CREATE TABLE IF NOT EXISTS app_settings (
+			key TEXT PRIMARY KEY,
+			value TEXT NOT NULL
+		);
 	`)
 	if err != nil {
 		return fmt.Errorf("初始化数据库表失败: %w", err)
@@ -130,6 +189,66 @@ func (s *AppService) initDB() error {
 	return nil
 }
 
+// GetPlaybackSettings 返回全局播放方式（顺序/随机）与播放次数（循环/单次）设置。
+func (s *AppService) GetPlaybackSettings() (PlaybackSettings, error) {
+	settings := PlaybackSettings{
+		PlayMode:   "sequential",
+		RepeatMode: "loop",
+	}
+	rows, err := s.db.Query(`SELECT key, value FROM app_settings WHERE key IN ('play_mode', 'repeat_mode')`)
+	if err != nil {
+		return settings, err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var key, value string
+		if err := rows.Scan(&key, &value); err != nil {
+			return settings, err
+		}
+		switch key {
+		case "play_mode":
+			if value == "sequential" || value == "random" {
+				settings.PlayMode = value
+			}
+		case "repeat_mode":
+			if value == "loop" || value == "once" {
+				settings.RepeatMode = value
+			}
+		}
+	}
+	return settings, rows.Err()
+}
+
+// UpdatePlaybackSettings 保存全局播放方式与播放次数设置。
+func (s *AppService) UpdatePlaybackSettings(playMode string, repeatMode string) error {
+	if playMode != "sequential" && playMode != "random" {
+		return fmt.Errorf("不支持的播放方式")
+	}
+	if repeatMode != "loop" && repeatMode != "once" {
+		return fmt.Errorf("不支持的播放次数设置")
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	for _, pair := range [][2]string{
+		{"play_mode", playMode},
+		{"repeat_mode", repeatMode},
+	} {
+		if _, err := tx.Exec(`
+			INSERT INTO app_settings (key, value)
+			VALUES (?, ?)
+			ON CONFLICT(key) DO UPDATE SET value = excluded.value
+		`, pair[0], pair[1]); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
 func newID() (string, error) {
 	b := make([]byte, 16)
 	if _, err := rand.Read(b); err != nil {
@@ -162,19 +281,25 @@ func (s *AppService) ListPDFs() ([]PDFItem, error) {
 			return nil, err
 		}
 		item.Enabled = enabled == 1
+		item.MediaType = mediaTypeForPath(item.Path)
+		if item.MediaType == "" {
+			item.MediaType = "pdf"
+		}
 		items = append(items, item)
 	}
 	return items, rows.Err()
 }
 
-// PickPDFs 使用 Windows 原生文件选择框添加一个或多个 PDF。
+// PickPDFs 使用 Windows 原生文件选择框添加一个或多个 PDF 或常见图片文件。
 func (s *AppService) PickPDFs() ([]PDFItem, error) {
 	if s.app == nil {
 		return nil, fmt.Errorf("应用尚未初始化")
 	}
 	paths, err := s.app.Dialog.OpenFile().
-		SetTitle("选择要加入播放列表的 PDF").
+		SetTitle("选择要加入播放列表的 PDF 或图片").
+		AddFilter("PDF 与图片文件", "*.pdf;*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.gif;*.svg;*.avif").
 		AddFilter("PDF 文件", "*.pdf").
+		AddFilter("常见图片文件", "*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.gif;*.svg;*.avif").
 		CanChooseFiles(true).
 		CanChooseDirectories(false).
 		PromptForMultipleSelection()
@@ -190,13 +315,13 @@ func (s *AppService) PickPDFs() ([]PDFItem, error) {
 	return s.ListPDFs()
 }
 
-// PickFolder 选择一个目录，将目录第一层中的 PDF 加入播放列表。
+// PickFolder 选择一个目录，将目录第一层中的 PDF 与图片加入播放列表。
 func (s *AppService) PickFolder() ([]PDFItem, error) {
 	if s.app == nil {
 		return nil, fmt.Errorf("应用尚未初始化")
 	}
 	folder, err := s.app.Dialog.OpenFile().
-		SetTitle("选择包含 PDF 的文件夹").
+		SetTitle("选择包含 PDF 或图片的文件夹").
 		CanChooseDirectories(true).
 		CanChooseFiles(false).
 		PromptForSingleSelection()
@@ -209,7 +334,7 @@ func (s *AppService) PickFolder() ([]PDFItem, error) {
 	return s.ScanFolder(folder)
 }
 
-// ScanFolder 扫描目录第一层的 PDF；不会递归扫描子目录。
+// ScanFolder 扫描目录第一层的 PDF 与常见图片；不会递归扫描子目录。
 func (s *AppService) ScanFolder(folder string) ([]PDFItem, error) {
 	folder = strings.TrimSpace(folder)
 	if folder == "" {
@@ -225,7 +350,7 @@ func (s *AppService) ScanFolder(folder string) ([]PDFItem, error) {
 
 	paths := make([]string, 0)
 	for _, entry := range entries {
-		if entry.IsDir() || !strings.EqualFold(filepath.Ext(entry.Name()), ".pdf") {
+		if entry.IsDir() || !isSupportedMediaPath(entry.Name()) {
 			continue
 		}
 		paths = append(paths, filepath.Join(folder, entry.Name()))
@@ -236,7 +361,7 @@ func (s *AppService) ScanFolder(folder string) ([]PDFItem, error) {
 	return s.ListPDFs()
 }
 
-// AddPDFPaths 将指定路径的 PDF 加入播放列表。
+// AddPDFPaths 将指定路径的 PDF 或图片加入播放列表。
 func (s *AppService) AddPDFPaths(paths []string) ([]PDFItem, error) {
 	if err := s.addPDFPaths(paths); err != nil {
 		return nil, err
@@ -250,7 +375,7 @@ func (s *AppService) addPDFPaths(paths []string) error {
 		if path == "" {
 			continue
 		}
-		if !strings.EqualFold(filepath.Ext(path), ".pdf") {
+		if !isSupportedMediaPath(path) {
 			continue
 		}
 		absPath, err := filepath.Abs(path)
@@ -388,12 +513,50 @@ func (s *AppService) GetPDFData(id string) ([]byte, error) {
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, fmt.Errorf("读取 PDF 失败: %w", err)
+		return nil, fmt.Errorf("读取文件失败: %w", err)
 	}
 	if len(data) == 0 {
-		return nil, fmt.Errorf("PDF 文件为空")
+		return nil, fmt.Errorf("文件内容为空")
 	}
 	return data, nil
+}
+
+// GetPlaybackState 返回当前播放窗口的实时状态（供主窗口远程播控使用）。
+func (s *AppService) GetPlaybackState() PlaybackState {
+	s.stateLock.Lock()
+	defer s.stateLock.Unlock()
+	return s.playbackState
+}
+
+// ReportPlaybackState 由播放窗口上报当前播放进度与状态，并广播给主窗口。
+func (s *AppService) ReportPlaybackState(state PlaybackState) {
+	s.stateLock.Lock()
+	if !s.playbackState.Active {
+		s.stateLock.Unlock()
+		return
+	}
+	state.Active = true
+	state.Remote = s.playbackState.Remote
+	if state.ScreenName == "" {
+		state.ScreenName = s.playbackState.ScreenName
+	}
+	s.playbackState = state
+	s.stateLock.Unlock()
+
+	if s.app != nil {
+		s.app.Event.Emit("playback:state", state)
+	}
+}
+
+// SendPlaybackCommand 由主窗口向播放窗口发送控制指令。
+func (s *AppService) SendPlaybackCommand(action string, value string) {
+	if action == "exit" {
+		s.ClosePlaybackWindow()
+		return
+	}
+	if s.app != nil {
+		s.app.Event.Emit("playback:command", PlaybackCommand{Action: action, Value: value})
+	}
 }
 
 // ListScreens returns available displays for the playback destination selector.
@@ -428,7 +591,9 @@ func (s *AppService) OpenPlaybackWindow(screenID string) error {
 	var target *application.Screen
 	switch screenID {
 	case "", "current":
-		if current := s.app.Window.Current(); current != nil {
+		if s.mainWindow != nil {
+			target, _ = s.mainWindow.GetScreen()
+		} else if current := s.app.Window.Current(); current != nil {
 			target, _ = current.GetScreen()
 		}
 	case "primary":
@@ -461,13 +626,41 @@ func (s *AppService) OpenPlaybackWindow(screenID string) error {
 		return fmt.Errorf("no available display")
 	}
 
+	var mainScreen *application.Screen
+	if s.mainWindow != nil {
+		mainScreen, _ = s.mainWindow.GetScreen()
+	}
+	isRemote := (mainScreen != nil && target.ID != mainScreen.ID) || (mainScreen == nil && !target.IsPrimary)
+	screenName := strings.TrimSpace(target.Name)
+	if screenName == "" {
+		screenName = "指定显示器"
+	}
+
 	if existing, ok := s.app.Window.GetByName("pdf-playback"); ok {
 		existing.Close()
+	}
+
+	s.stateLock.Lock()
+	s.playbackSession++
+	sessionID := s.playbackSession
+	initialState := PlaybackState{
+		Active:     true,
+		Remote:     isRemote,
+		ScreenName: screenName,
+		FitMode:    "fit",
+	}
+	s.playbackState = initialState
+	s.stateLock.Unlock()
+	s.app.Event.Emit("playback:state", initialState)
+
+	playbackURL := "/?playback=1"
+	if isRemote {
+		playbackURL = "/?playback=1&remote=1"
 	}
 	window := s.app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Name:             "pdf-playback",
 		Title:            "PDFLoopPlayer Playback",
-		URL:              "/?playback=1",
+		URL:              playbackURL,
 		Width:            target.WorkArea.Width,
 		Height:           target.WorkArea.Height,
 		X:                0,
@@ -478,8 +671,28 @@ func (s *AppService) OpenPlaybackWindow(screenID string) error {
 		Frameless:        true,
 		BackgroundColour: application.RGBA{Red: 0, Green: 0, Blue: 0, Alpha: 255},
 	})
+	window.RegisterHook(events.Common.WindowClosing, func(_ *application.WindowEvent) {
+		s.clearPlaybackSession(sessionID)
+	})
 	window.Show()
 	return nil
+}
+
+func (s *AppService) clearPlaybackSession(sessionID uint64) {
+	s.stateLock.Lock()
+	if sessionID != 0 && s.playbackSession != sessionID {
+		s.stateLock.Unlock()
+		return
+	}
+	if !s.playbackState.Active {
+		s.stateLock.Unlock()
+		return
+	}
+	s.playbackState = PlaybackState{}
+	s.stateLock.Unlock()
+	if s.app != nil {
+		s.app.Event.Emit("playback:state", PlaybackState{})
+	}
 }
 
 // ClosePlaybackWindow closes the dedicated playback window when it is open.
@@ -490,4 +703,5 @@ func (s *AppService) ClosePlaybackWindow() {
 	if window, ok := s.app.Window.GetByName("pdf-playback"); ok {
 		window.Close()
 	}
+	s.clearPlaybackSession(0)
 }

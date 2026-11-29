@@ -10,7 +10,7 @@ import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wails
 import * as $models from "./models.js";
 
 /**
- * AddPDFPaths 将指定路径的 PDF 加入播放列表。
+ * AddPDFPaths 将指定路径的 PDF 或图片加入播放列表。
  */
 export function AddPDFPaths(paths: string[] | null): $CancellablePromise<$models.PDFItem[] | null> {
     return $Call.ByID(1353971475, paths);
@@ -32,6 +32,20 @@ export function DeletePDF(id: string): $CancellablePromise<void> {
  */
 export function GetPDFData(id: string): $CancellablePromise<string | null> {
     return $Call.ByID(3645411300, id);
+}
+
+/**
+ * GetPlaybackSettings 返回全局播放方式（顺序/随机）与播放次数（循环/单次）设置。
+ */
+export function GetPlaybackSettings(): $CancellablePromise<$models.PlaybackSettings> {
+    return $Call.ByID(3774355662);
+}
+
+/**
+ * GetPlaybackState 返回当前播放窗口的实时状态（供主窗口远程播控使用）。
+ */
+export function GetPlaybackState(): $CancellablePromise<$models.PlaybackState> {
+    return $Call.ByID(1323518740);
 }
 
 /**
@@ -64,26 +78,47 @@ export function OpenPlaybackWindow(screenID: string): $CancellablePromise<void> 
 }
 
 /**
- * PickFolder 选择一个目录，将目录第一层中的 PDF 加入播放列表。
+ * PickFolder 选择一个目录，将目录第一层中的 PDF 与图片加入播放列表。
  */
 export function PickFolder(): $CancellablePromise<$models.PDFItem[] | null> {
     return $Call.ByID(2883222367);
 }
 
 /**
- * PickPDFs 使用 Windows 原生文件选择框添加一个或多个 PDF。
+ * PickPDFs 使用 Windows 原生文件选择框添加一个或多个 PDF 或常见图片文件。
  */
 export function PickPDFs(): $CancellablePromise<$models.PDFItem[] | null> {
     return $Call.ByID(3736028424);
 }
 
 /**
- * ScanFolder 扫描目录第一层的 PDF；不会递归扫描子目录。
+ * ReportPlaybackState 由播放窗口上报当前播放进度与状态，并广播给主窗口。
+ */
+export function ReportPlaybackState(state: $models.PlaybackState): $CancellablePromise<void> {
+    return $Call.ByID(1827277090, state);
+}
+
+/**
+ * ScanFolder 扫描目录第一层的 PDF 与常见图片；不会递归扫描子目录。
  */
 export function ScanFolder(folder: string): $CancellablePromise<$models.PDFItem[] | null> {
     return $Call.ByID(1425450507, folder);
 }
 
+/**
+ * SendPlaybackCommand 由主窗口向播放窗口发送控制指令。
+ */
+export function SendPlaybackCommand(action: string, value: string): $CancellablePromise<void> {
+    return $Call.ByID(425875958, action, value);
+}
+
 export function UpdatePDFSettings(id: string, enabled: boolean, pageDuration: number, totalDuration: number, timingMode: string, rotation: number): $CancellablePromise<void> {
     return $Call.ByID(3296957998, id, enabled, pageDuration, totalDuration, timingMode, rotation);
+}
+
+/**
+ * UpdatePlaybackSettings 保存全局播放方式与播放次数设置。
+ */
+export function UpdatePlaybackSettings(playMode: string, repeatMode: string): $CancellablePromise<void> {
+    return $Call.ByID(1010596483, playMode, repeatMode);
 }

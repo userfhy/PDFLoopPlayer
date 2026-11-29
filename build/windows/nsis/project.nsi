@@ -1,5 +1,9 @@
 Unicode true
 
+; Prefer a smaller installer over fast compilation.
+SetCompressor /SOLID lzma
+SetCompressorDictSize 32
+
 ####
 ## Please note: Template replacements don't work in this file. They are provided with default defines like
 ## mentioned underneath.

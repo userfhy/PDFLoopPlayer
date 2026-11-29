@@ -180,7 +180,7 @@ Get-Command makensis -CommandType Application
 wails3 package GOOS=windows
 ```
 
-默认使用 NSIS。任务会构建应用、生成 WebView2 安装引导程序，再编译安装包。默认按“所有用户”安装，安装时可能需要管理员权限。安装包输出到 `bin/`，文件名形如 `pdfloopplayer-amd64-installer.exe`。
+默认使用 NSIS，安装包采用 LZMA 固实压缩以减小体积（32 MB 字典）。任务会构建应用、生成 WebView2 安装引导程序，再编译安装包。默认按“所有用户”安装，安装时可能需要管理员权限。安装包输出到 `bin/`，本地构建文件名形如 `pdfloopplayer-amd64-installer.exe`；手动触发 GitHub Actions Release 后，发布文件名包含程序版本号，例如 `pdfloopplayer-0.0.1-amd64-installer.exe`。
 
 如需免管理员权限、仅安装到当前用户目录：
 

@@ -8,5 +8,7 @@ export {
 
 export type {
     PDFItem,
+    PlaybackSettings,
+    PlaybackState,
     ScreenOption
 } from "./models.js";

@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import * as pdfjsLib from 'pdfjs-dist'
-import { Browser } from '@wailsio/runtime'
+import { Browser, Events } from '@wailsio/runtime'
 import workerSrc from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
-import type { PDFItem } from '../bindings/github.com/userfhy/PDFLoopPlayer/models'
+import type { PDFItem, PlaybackState } from '../bindings/github.com/userfhy/PDFLoopPlayer/models'
 import {
   DeletePDF,
   GetPDFData,
+  GetPlaybackSettings,
+  GetPlaybackState,
   ListPDFs,
   ListScreens,
   MovePDF,
@@ -14,8 +16,18 @@ import {
   PickFolder,
   PickPDFs,
   ScanFolder,
-  UpdatePDFSettings
+  SendPlaybackCommand,
+  UpdatePDFSettings,
+  UpdatePlaybackSettings
 } from '../bindings/github.com/userfhy/PDFLoopPlayer/appservice'
+import {
+  base64ToBytes,
+  base64ToObjectUrl,
+  computeImageStyle,
+  getExtensionBadge,
+  mimeTypeForFilename,
+  type FitMode
+} from './media'
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = workerSrc
 const appVersion = __APP_VERSION__
@@ -34,11 +46,56 @@ const previewCanvas = ref<HTMLCanvasElement | null>(null)
 const previewLoading = ref(false)
 const previewRotation = ref(0)
 const previewPDF = shallowRef<pdfjsLib.PDFDocumentProxy | null>(null)
+const previewImageUrl = ref('')
+const previewImageNatural = ref<{ width: number; height: number } | null>(null)
 let previewLoadingTask: pdfjsLib.PDFDocumentLoadingTask | null = null
 const pendingDeleteItem = ref<PDFItem | null>(null)
 const filterText = ref('')
 const screens = ref<{ id: string; name: string; isPrimary: boolean }[]>([])
 const selectedScreenId = ref('')
+type PlayMode = 'sequential' | 'random'
+type RepeatMode = 'loop' | 'once'
+const playMode = ref<PlayMode>('sequential')
+const repeatMode = ref<RepeatMode>('loop')
+let playbackSettingsSavePromise: Promise<void> | null = null
+const remoteState = ref<PlaybackState>({
+  active: false,
+  remote: false,
+  screenName: '',
+  itemName: '',
+  itemIndex: 0,
+  totalItems: 0,
+  pageNumber: 0,
+  totalPages: 0,
+  mediaType: 'pdf',
+  playMode: 'sequential',
+  repeatMode: 'loop',
+  fitMode: 'fit',
+  paused: false,
+  secondsLeft: 0,
+  progress: 0,
+  rotation: 0,
+  errorMessage: ''
+})
+const remoteFitMode = ref<FitMode>('fit')
+let unsubscribePlaybackState: (() => void) | null = null
+let unsubscribeFileDrop: (() => void) | null = null
+
+const previewImageStyle = computed(() => {
+  if (!previewImageNatural.value) return undefined
+  const maxWidth = Math.max(320, Math.min(window.innerWidth - 160, 1080))
+  const maxHeight = Math.max(300, window.innerHeight - 210)
+  return computeImageStyle(
+    previewImageNatural.value.width,
+    previewImageNatural.value.height,
+    previewRotation.value,
+    maxWidth,
+    maxHeight,
+    maxHeight,
+    'fit',
+    0
+  )
+})
 
 let toastTimer: ReturnType<typeof setTimeout> | undefined
 let saveHintTimer: ReturnType<typeof setTimeout> | undefined
@@ -128,7 +185,7 @@ async function addPDFs() {
     const prevCount = items.value.length
     items.value = (await PickPDFs()) ?? []
     if (items.value.length > prevCount) {
-      showSuccess(`已添加 ${items.value.length - prevCount} 个 PDF 到播放列表`)
+      showSuccess(`已添加 ${items.value.length - prevCount} 个文件到播放列表`)
     }
   } catch (error) {
     showError(error)
@@ -144,7 +201,7 @@ async function addFolder() {
     const prevCount = items.value.length
     items.value = (await PickFolder()) ?? []
     if (items.value.length > prevCount) {
-      showSuccess(`目录扫描完成，新增 ${items.value.length - prevCount} 个 PDF`)
+      showSuccess(`目录扫描完成，新增 ${items.value.length - prevCount} 个文件`)
     } else {
       showSuccess('目录扫描完成')
     }
@@ -166,7 +223,7 @@ async function scanTypedFolder() {
     const prevCount = items.value.length
     items.value = (await ScanFolder(folderPath.value.trim())) ?? []
     const added = Math.max(0, items.value.length - prevCount)
-    showSuccess(added > 0 ? `扫描完成，新增 ${added} 个 PDF` : '文件夹扫描完成')
+    showSuccess(added > 0 ? `扫描完成，新增 ${added} 个文件` : '文件夹扫描完成')
   } catch (error) {
     showError(error)
   } finally {
@@ -245,6 +302,51 @@ async function flushPendingSaves() {
   if (inFlightSaves.size > 0) {
     await Promise.all(Array.from(inFlightSaves.values()))
   }
+  if (playbackSettingsSavePromise) {
+    await playbackSettingsSavePromise
+  }
+}
+
+async function loadPlaybackSettings() {
+  try {
+    const settings = await GetPlaybackSettings()
+    if (settings) {
+      playMode.value = settings.playMode === 'random' ? 'random' : 'sequential'
+      repeatMode.value = settings.repeatMode === 'once' ? 'once' : 'loop'
+    }
+  } catch (error) {
+    showError(error)
+  }
+}
+
+async function savePlaybackSettings(nextPlayMode: PlayMode, nextRepeatMode: RepeatMode) {
+  const prevPlayMode = playMode.value
+  const prevRepeatMode = repeatMode.value
+  playMode.value = nextPlayMode
+  repeatMode.value = nextRepeatMode
+  isSaving.value = true
+  saveHint.value = '正在保存…'
+
+  const task = (async () => {
+    try {
+      await UpdatePlaybackSettings(nextPlayMode, nextRepeatMode)
+      saveHint.value = '已自动保存'
+      if (saveHintTimer) clearTimeout(saveHintTimer)
+      saveHintTimer = setTimeout(() => {
+        saveHint.value = ''
+      }, 2200)
+    } catch (error) {
+      playMode.value = prevPlayMode
+      repeatMode.value = prevRepeatMode
+      saveHint.value = ''
+      showError(error)
+    } finally {
+      playbackSettingsSavePromise = null
+      isSaving.value = inFlightSaves.size > 0
+    }
+  })()
+  playbackSettingsSavePromise = task
+  await task
 }
 
 function askRemoveItem(item: PDFItem) {
@@ -272,21 +374,112 @@ async function moveItem(item: PDFItem, direction: number) {
     showError(error)
   }
 }
+const draggedItemID = ref<string | null>(null)
+
+function startItemDrag(event: DragEvent, item: PDFItem) {
+  if (isFiltered.value) {
+    event.preventDefault()
+    return
+  }
+  draggedItemID.value = item.id
+  if (event.dataTransfer) {
+    event.dataTransfer.effectAllowed = 'move'
+    event.dataTransfer.setData('text/plain', item.id)
+    const row = (event.currentTarget as HTMLElement).closest('tr')
+    if (row) {
+      const bounds = row.getBoundingClientRect()
+      event.dataTransfer.setDragImage(row, event.clientX - bounds.left, event.clientY - bounds.top)
+    }
+  }
+}
+
+function allowItemDrop(event: DragEvent) {
+  if (draggedItemID.value && !isFiltered.value && !event.dataTransfer?.types.includes('Files')) {
+    event.preventDefault()
+  }
+}
+
+function clearFileDropHighlight(event: DragEvent) {
+  // WebView2 reports a null relatedTarget when the drag leaves the window.
+  if (!event.relatedTarget && event.dataTransfer?.types.includes('Files')) {
+    (event.currentTarget as HTMLElement).classList.remove('file-drop-target-active')
+  }
+}
+
+async function dropItem(event: DragEvent, targetItem: PDFItem) {
+  if (event.dataTransfer?.types.includes('Files')) return // Let Wails handle external files.
+  const sourceID = draggedItemID.value
+  if (!sourceID || isFiltered.value) return
+  event.preventDefault()
+  draggedItemID.value = null
+  if (sourceID === targetItem.id) return
+
+  const sourceIndex = items.value.findIndex(item => item.id === sourceID)
+  const targetIndex = items.value.findIndex(item => item.id === targetItem.id)
+  if (sourceIndex < 0 || targetIndex < 0) return
+
+  const targetRow = (event.currentTarget as HTMLElement | null)?.closest('tr')
+  const dropAfterTarget = targetRow
+    ? event.clientY > targetRow.getBoundingClientRect().top + targetRow.getBoundingClientRect().height / 2
+    : false
+  let destinationIndex = targetIndex + (dropAfterTarget ? 1 : 0)
+  if (sourceIndex < destinationIndex) destinationIndex -= 1
+  if (destinationIndex === sourceIndex) return
+  try {
+    const direction = destinationIndex > sourceIndex ? 1 : -1
+    for (let index = sourceIndex; index !== destinationIndex; index += direction) {
+      await MovePDF(sourceID, direction)
+    }
+    items.value = (await ListPDFs()) ?? []
+  } catch (error) {
+    draggedItemID.value = null
+    showError(error)
+    await loadItems(true)
+  }
+}
+
+function revokePreviewImage() {
+  if (previewImageUrl.value) {
+    URL.revokeObjectURL(previewImageUrl.value)
+    previewImageUrl.value = ''
+  }
+  previewImageNatural.value = null
+}
 
 async function openPreview(item: PDFItem) {
+  revokePreviewImage()
+  void previewLoadingTask?.destroy()
+  previewLoadingTask = null
+
   previewItem.value = item
   previewRotation.value = item.rotation
   previewPDF.value = null
   previewPage.value = 1
-  previewTotalPages.value = 0
+  previewTotalPages.value = item.mediaType === 'image' ? 1 : 0
   previewLoading.value = true
   try {
     const base64 = await GetPDFData(item.id)
-    if (base64 === null) throw new Error('PDF 内容为空')
-    const binary = atob(base64)
-    const bytes = new Uint8Array(binary.length)
-    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
+    if (base64 === null) throw new Error('文件内容为空')
 
+    if (item.mediaType === 'image') {
+      const url = base64ToObjectUrl(base64, mimeTypeForFilename(item.name))
+      await new Promise<void>((resolve, reject) => {
+        const img = new Image()
+        img.onload = () => {
+          previewImageNatural.value = { width: img.naturalWidth, height: img.naturalHeight }
+          previewImageUrl.value = url
+          resolve()
+        }
+        img.onerror = () => {
+          URL.revokeObjectURL(url)
+          reject(new Error('无法解码图片文件'))
+        }
+        img.src = url
+      })
+      return
+    }
+
+    const bytes = base64ToBytes(base64)
     previewLoadingTask = pdfjsLib.getDocument({ data: bytes })
     const pdf = await previewLoadingTask.promise
     previewPDF.value = pdf
@@ -295,6 +488,7 @@ async function openPreview(item: PDFItem) {
     await renderPreviewPage(pdf, 1)
   } catch (error) {
     showError(error)
+    revokePreviewImage()
     previewItem.value = null
   } finally {
     previewLoading.value = false
@@ -344,8 +538,10 @@ async function changePreviewPage(delta: number) {
 }
 
 async function rotatePreview(direction: number) {
-  if (!previewPDF.value) return
+  if (!previewItem.value) return
   previewRotation.value = (previewRotation.value + direction + 360) % 360
+  if (previewItem.value.mediaType === 'image') return
+  if (!previewPDF.value) return
   previewLoading.value = true
   try {
     await renderPreviewPage(previewPDF.value, previewPage.value)
@@ -360,6 +556,7 @@ function closePreview() {
   void previewLoadingTask?.destroy()
   previewLoadingTask = null
   previewPDF.value = null
+  revokePreviewImage()
   previewItem.value = null
 }
 
@@ -375,13 +572,29 @@ async function loadScreens() {
 async function startPlayback(screenId: string) {
   await flushPendingSaves()
   if (enabledCount.value === 0) {
-    showError('请先启用至少一个 PDF 文件')
+    showError('请先启用至少一个文件')
     return
   }
   try {
     await OpenPlaybackWindow(screenId)
   } catch (error) {
     showError(error)
+  }
+}
+
+function sendRemoteCommand(action: string, value = '') {
+  void SendPlaybackCommand(action, value).catch(showError)
+}
+
+function onRemoteFitModeChange() {
+  sendRemoteCommand('fitMode', remoteFitMode.value)
+}
+
+function applyPlaybackState(state: PlaybackState | null | undefined) {
+  if (!state) return
+  remoteState.value = state
+  if (state.fitMode) {
+    remoteFitMode.value = state.fitMode as FitMode
   }
 }
 
@@ -392,30 +605,58 @@ function onGlobalKeydown(event: KeyboardEvent) {
     return
   }
   if (!previewItem.value || previewLoading.value) return
-  if (event.key === 'ArrowLeft') void changePreviewPage(-1)
-  else if (event.key === 'ArrowRight') void changePreviewPage(1)
-  else if (event.key.toLowerCase() === 'r') void rotatePreview(90)
+  if (previewItem.value.mediaType !== 'image') {
+    if (event.key === 'ArrowLeft') void changePreviewPage(-1)
+    else if (event.key === 'ArrowRight') void changePreviewPage(1)
+  }
+  if (event.key.toLowerCase() === 'r') void rotatePreview(90)
 }
 
 onMounted(() => {
   window.addEventListener('keydown', onGlobalKeydown)
+  unsubscribeFileDrop = Events.On('media:files-dropped', ev => {
+    const result = ev.data as { added?: number; count?: number; error?: string }
+    if (result.error) {
+      showError(result.error)
+      return
+    }
+    void loadItems(true)
+    const added = result.added ?? 0
+    const count = result.count ?? 0
+    showSuccess(added > 0
+      ? `已从拖放的 ${count} 个文件中添加 ${added} 个到列表（不支持或重复的文件已跳过）`
+      : '没有新增文件；不支持的格式或已在列表中的文件会被跳过')
+  })
+  unsubscribePlaybackState = Events.On('playback:state', ev => {
+    applyPlaybackState(ev.data as PlaybackState)
+  })
+  void GetPlaybackState().then(applyPlaybackState).catch(() => {})
   void loadItems()
   void loadScreens()
+  void loadPlaybackSettings()
 })
 
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onGlobalKeydown)
+  unsubscribePlaybackState?.()
+  unsubscribePlaybackState = null
+  unsubscribeFileDrop?.()
+  unsubscribeFileDrop = null
   if (toastTimer) clearTimeout(toastTimer)
   if (saveHintTimer) clearTimeout(saveHintTimer)
   for (const timer of saveTimers.values()) clearTimeout(timer)
   saveTimers.clear()
+  revokePreviewImage()
   void previewLoadingTask?.destroy()
   previewLoadingTask = null
 })
 </script>
 
 <template>
-  <div class="app-shell">
+  <div class="app-shell" data-file-drop-target @dragleave="clearFileDropHighlight">
+    <div class="file-drop-overlay" aria-hidden="true">
+      <span>松开鼠标，将 PDF 或图片加入播放列表</span>
+    </div>
     <header class="topbar">
       <div class="brand">
         <img class="brand-mark" src="/appicon.png" alt="PDFLoopPlayer 图标" />
@@ -497,12 +738,61 @@ onBeforeUnmount(() => {
               </button>
             </div>
           </div>
+          <div class="playback-prefs-row">
+            <div class="pref-item">
+              <span class="pref-label">播放方式</span>
+              <div class="segmented" role="group" aria-label="播放方式">
+                <button
+                  type="button"
+                  class="segmented-btn"
+                  :class="{ active: playMode === 'sequential' }"
+                  :aria-pressed="playMode === 'sequential'"
+                  @click="savePlaybackSettings('sequential', repeatMode)"
+                >
+                  顺序播放
+                </button>
+                <button
+                  type="button"
+                  class="segmented-btn"
+                  :class="{ active: playMode === 'random' }"
+                  :aria-pressed="playMode === 'random'"
+                  @click="savePlaybackSettings('random', repeatMode)"
+                >
+                  随机播放
+                </button>
+              </div>
+            </div>
+
+            <div class="pref-item">
+              <span class="pref-label">播放次数</span>
+              <div class="segmented" role="group" aria-label="播放次数">
+                <button
+                  type="button"
+                  class="segmented-btn"
+                  :class="{ active: repeatMode === 'loop' }"
+                  :aria-pressed="repeatMode === 'loop'"
+                  @click="savePlaybackSettings(playMode, 'loop')"
+                >
+                  循环播放
+                </button>
+                <button
+                  type="button"
+                  class="segmented-btn"
+                  :class="{ active: repeatMode === 'once' }"
+                  :aria-pressed="repeatMode === 'once'"
+                  @click="savePlaybackSettings(playMode, 'once')"
+                >
+                  播放一次
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
 
         <div class="deck-card">
           <div class="deck-header">
-            <span class="deck-title">导入 PDF</span>
-            <span class="deck-hint">仅读取本地路径，不复制或修改原文件</span>
+            <span class="deck-title">导入文件</span>
+            <span class="deck-hint">支持 PDF 与常见图片格式；可将文件从资源管理器拖入窗口</span>
           </div>
           <div class="deck-row">
             <button class="btn btn-secondary" :disabled="loading" @click="addPDFs">
@@ -510,7 +800,7 @@ onBeforeUnmount(() => {
                 <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
                 <path d="M14 2v6h6M12 18v-6M9 15h6" />
               </svg>
-              添加 PDF
+              添加文件
             </button>
             <button class="btn btn-secondary" :disabled="loading" @click="addFolder">
               <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -555,11 +845,11 @@ onBeforeUnmount(() => {
         </div>
 
         <div v-else-if="filteredItems.length === 0" class="empty-state">
-          <div class="empty-badge">PDF</div>
+          <div class="empty-badge">PDF / IMG</div>
           <strong>{{ items.length ? '没有匹配的文件' : '播放列表还是空的' }}</strong>
-          <span>{{ items.length ? '尝试更换或清空搜索关键词' : '点击上方“添加 PDF”或“选文件夹”即可开始配置轮播' }}</span>
+          <span>{{ items.length ? '尝试更换或清空搜索关键词' : '将 PDF 或图片拖到窗口内，或点击“添加文件”导入' }}</span>
           <div class="empty-actions">
-            <button v-if="!items.length" class="btn btn-primary" @click="addPDFs">添加第一个 PDF</button>
+            <button v-if="!items.length" class="btn btn-primary" @click="addPDFs">添加第一个文件</button>
             <button v-else class="btn btn-secondary" @click="filterText = ''">清空搜索</button>
           </div>
         </div>
@@ -577,13 +867,35 @@ onBeforeUnmount(() => {
               </tr>
             </thead>
             <tbody>
-              <tr v-for="(item, index) in filteredItems" :key="item.id" :class="{ 'row-disabled': !item.enabled }">
+              <tr
+                v-for="(item, index) in filteredItems"
+                :key="item.id"
+                :class="{ 'row-disabled': !item.enabled, 'row-dragging': draggedItemID === item.id }"
+                @dragover="allowItemDrop"
+                @drop="dropItem($event, item)"
+              >
                 <td class="col-order">
-                  <span class="order-num">{{ String(index + 1).padStart(2, '0') }}</span>
+                  <div class="order-cell">
+                    <button
+                      class="drag-handle"
+                      type="button"
+                      :draggable="!isFiltered"
+                      :disabled="isFiltered"
+                      :title="isFiltered ? '清空搜索后可拖动排序' : '拖动以调整顺序'"
+                      :aria-label="`拖动 ${item.name} 调整顺序`"
+                      @dragstart.stop="startItemDrag($event, item)"
+                      @dragend="draggedItemID = null"
+                    >
+                      <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="5" cy="4" r="1"/><circle cx="11" cy="4" r="1"/><circle cx="5" cy="8" r="1"/><circle cx="11" cy="8" r="1"/><circle cx="5" cy="12" r="1"/><circle cx="11" cy="12" r="1"/></svg>
+                    </button>
+                    <span class="order-num">{{ String(index + 1).padStart(2, '0') }}</span>
+                  </div>
                 </td>
                 <td>
                   <div class="file-cell">
-                    <div class="pdf-badge">PDF</div>
+                    <div class="pdf-badge" :class="{ 'media-badge-image': item.mediaType === 'image' }">
+                      {{ getExtensionBadge(item.name, item.mediaType) }}
+                    </div>
                     <div class="file-meta">
                       <span class="file-name" :title="item.name">{{ item.name }}</span>
                       <div class="file-sub">
@@ -594,7 +906,23 @@ onBeforeUnmount(() => {
                   </div>
                 </td>
                 <td>
-                  <div class="timing-group">
+                  <div v-if="item.mediaType === 'image'" class="timing-group">
+                    <span class="image-duration-label">图片停留</span>
+                    <label class="duration-box">
+                      <input
+                        v-model.number="item.pageDuration"
+                        type="number"
+                        min="1"
+                        max="3600"
+                        aria-label="图片停留秒数"
+                        @input="scheduleSave(item)"
+                        @change="saveSettings(item)"
+                        @keyup.enter="saveSettings(item)"
+                      />
+                      <span>秒/张</span>
+                    </label>
+                  </div>
+                  <div v-else class="timing-group">
                     <select v-model="item.timingMode" class="select-control" aria-label="计时模式" @change="saveSettings(item)">
                       <option value="page">每页停留</option>
                       <option value="document">总时长</option>
@@ -670,7 +998,7 @@ onBeforeUnmount(() => {
                         <path d="m6 9 6 6 6-6" />
                       </svg>
                     </button>
-                    <button class="icon-btn" title="预览 PDF" @click="openPreview(item)">
+                    <button class="icon-btn" title="预览文件" @click="openPreview(item)">
                       <svg viewBox="0 0 24 24" aria-hidden="true">
                         <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z" />
                         <circle cx="12" cy="12" r="3" />
@@ -699,11 +1027,91 @@ onBeforeUnmount(() => {
           ·
           <a href="https://github.com/userfhy/PDFLoopPlayer/blob/main/LICENSE" @click.prevent="openExternalLink('https://github.com/userfhy/PDFLoopPlayer/blob/main/LICENSE')">MIT License</a>
         </span>
-        <span>本地数据库保存播放列表与参数，PDF 文件保留在原路径</span>
+        <span>本地数据库保存播放列表与参数，原始 PDF 与图片保留在原路径</span>
       </footer>
     </main>
 
-    <div class="toast-stack" aria-live="polite">
+    <section v-if="remoteState.active && remoteState.remote" class="remote-dock" aria-label="副屏播放控制栏">
+      <div class="remote-progress-track">
+        <div class="remote-progress-bar" :style="{ width: `${remoteState.progress}%` }"></div>
+      </div>
+      <div class="remote-dock-inner">
+        <div class="remote-info">
+          <div class="remote-heading">
+            <span class="remote-screen-tag">
+              <span class="status-dot"></span>
+              正在投屏：{{ remoteState.screenName || '副屏' }}
+            </span>
+            <strong class="remote-title" :title="remoteState.itemName">{{ remoteState.itemName || '准备播放…' }}</strong>
+          </div>
+          <div class="remote-meta">
+            <span v-if="remoteState.totalItems > 0">
+              文件 {{ remoteState.itemIndex }}/{{ remoteState.totalItems }}
+              · {{ remoteState.mediaType === 'image' ? '图片' : `第 ${remoteState.pageNumber} / ${remoteState.totalPages} 页` }}
+              · {{ remoteState.playMode === 'random' ? '随机' : '顺序' }}
+              · {{ remoteState.repeatMode === 'once' ? '单次' : '循环' }}
+            </span>
+            <span v-if="remoteState.errorMessage">{{ remoteState.errorMessage }}</span>
+            <span class="remote-countdown">
+              {{ remoteState.paused ? '已暂停' : `${remoteState.secondsLeft}s 后切换` }}
+            </span>
+          </div>
+        </div>
+
+        <div class="remote-controls">
+          <select v-model="remoteFitMode" class="select-control" aria-label="投屏页面显示模式" @change="onRemoteFitModeChange">
+            <option value="fit">自适应（完整）</option>
+            <option value="fill">铺满全屏</option>
+            <option value="stretch">拉伸铺满</option>
+            <option value="width">适应宽度</option>
+            <option value="height">适应高度</option>
+          </select>
+
+          <button class="btn btn-secondary" title="上一页 / 上一张" @click="sendRemoteCommand('prev')">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="m15 18-6-6 6-6" />
+            </svg>
+            上一页
+          </button>
+
+          <button class="btn btn-primary" title="暂停 / 继续" @click="sendRemoteCommand('togglePause')">
+            <svg v-if="remoteState.paused" viewBox="0 0 24 24" aria-hidden="true">
+              <polygon points="7 5 19 12 7 19 7 5" fill="currentColor" stroke="none" />
+            </svg>
+            <svg v-else viewBox="0 0 24 24" aria-hidden="true">
+              <rect x="6" y="5" width="4" height="14" rx="1" fill="currentColor" stroke="none" />
+              <rect x="14" y="5" width="4" height="14" rx="1" fill="currentColor" stroke="none" />
+            </svg>
+            {{ remoteState.paused ? '继续' : '暂停' }}
+          </button>
+
+          <button class="btn btn-secondary" title="下一页 / 下一张" @click="sendRemoteCommand('next')">
+            下一页
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="m9 18 6-6-6-6" />
+            </svg>
+          </button>
+
+          <button class="icon-btn icon-btn-outline" title="逆时针旋转 90°" aria-label="左旋转 90°" @click="sendRemoteCommand('rotateLeft')">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+              <path d="M3 3v5h5" />
+            </svg>
+          </button>
+
+          <button class="icon-btn icon-btn-outline" title="顺时针旋转 90°" aria-label="右旋转 90°" @click="sendRemoteCommand('rotateRight')">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M21 12a9 9 0 1 1-3-6.7L21 8" />
+              <path d="M21 3v5h-5" />
+            </svg>
+          </button>
+
+          <button class="btn btn-danger" title="结束投屏播放" @click="sendRemoteCommand('exit')">结束播放</button>
+        </div>
+      </div>
+    </section>
+
+    <div class="toast-stack" :class="{ 'with-remote-dock': remoteState.active && remoteState.remote }" aria-live="polite">
       <div v-if="errorMessage" class="toast toast-error">
         <span>{{ errorMessage }}</span>
         <button class="toast-close" aria-label="关闭提示" @click="clearNotice">×</button>
@@ -717,7 +1125,7 @@ onBeforeUnmount(() => {
     <div v-if="pendingDeleteItem" class="modal-overlay" @click.self="pendingDeleteItem = null">
       <div class="confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
         <h3 id="confirm-title">移除播放列表项</h3>
-        <p>确定从播放列表中移除「{{ pendingDeleteItem.name }}」吗？仅移除播放记录，不会删除硬盘上的原始 PDF 文件。</p>
+        <p>确定从播放列表中移除「{{ pendingDeleteItem.name }}」吗？仅移除播放记录，不会删除硬盘上的原始文件。</p>
         <div class="confirm-actions">
           <button class="btn btn-secondary" @click="pendingDeleteItem = null">取消</button>
           <button class="btn btn-danger" @click="confirmRemoveItem">确认移除</button>
@@ -730,7 +1138,7 @@ onBeforeUnmount(() => {
         <header class="preview-header">
           <div class="preview-title">
             <strong>{{ previewItem.name }}</strong>
-            <span>PDF 预览</span>
+            <span>{{ previewItem.mediaType === 'image' ? '图片预览' : 'PDF 预览' }}</span>
           </div>
           <button class="icon-btn" aria-label="关闭预览" title="关闭 (Esc)" @click="closePreview">
             <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -739,8 +1147,15 @@ onBeforeUnmount(() => {
           </button>
         </header>
         <div class="preview-content">
-          <div v-if="previewLoading" class="preview-loading">正在渲染 PDF…</div>
-          <canvas ref="previewCanvas"></canvas>
+          <div v-if="previewLoading" class="preview-loading">正在渲染预览…</div>
+          <img
+            v-if="previewItem.mediaType === 'image' && previewImageUrl"
+            :src="previewImageUrl"
+            :alt="previewItem.name"
+            class="preview-image"
+            :style="previewImageStyle"
+          />
+          <canvas v-else-if="previewItem.mediaType !== 'image'" ref="previewCanvas"></canvas>
         </div>
         <footer class="preview-footer">
           <button class="btn btn-secondary" :disabled="previewLoading" title="逆时针旋转 90°" @click="rotatePreview(-90)">
@@ -750,14 +1165,28 @@ onBeforeUnmount(() => {
             </svg>
             左旋转
           </button>
-          <button class="btn btn-secondary" :disabled="previewPage <= 1 || previewLoading" title="上一页 (←)" @click="changePreviewPage(-1)">
+          <button
+            v-if="previewItem.mediaType !== 'image'"
+            class="btn btn-secondary"
+            :disabled="previewPage <= 1 || previewLoading"
+            title="上一页 (←)"
+            @click="changePreviewPage(-1)"
+          >
             <svg viewBox="0 0 24 24" aria-hidden="true">
               <path d="m15 18-6-6 6-6" />
             </svg>
             上一页
           </button>
-          <span class="preview-page-info">第 {{ previewPage }} / {{ previewTotalPages }} 页 · {{ previewRotation }}°</span>
-          <button class="btn btn-secondary" :disabled="previewPage >= previewTotalPages || previewLoading" title="下一页 (→)" @click="changePreviewPage(1)">
+          <span class="preview-page-info">
+            {{ previewItem.mediaType === 'image' ? `图片 · ${previewRotation}°` : `第 ${previewPage} / ${previewTotalPages} 页 · ${previewRotation}°` }}
+          </span>
+          <button
+            v-if="previewItem.mediaType !== 'image'"
+            class="btn btn-secondary"
+            :disabled="previewPage >= previewTotalPages || previewLoading"
+            title="下一页 (→)"
+            @click="changePreviewPage(1)"
+          >
             下一页
             <svg viewBox="0 0 24 24" aria-hidden="true">
               <path d="m9 18 6-6-6-6" />
