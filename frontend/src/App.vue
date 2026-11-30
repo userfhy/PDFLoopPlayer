@@ -1,12 +1,14 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import * as pdfjsLib from 'pdfjs-dist'
 import { Browser, Events } from '@wailsio/runtime'
+import { PlaybackCountChanged, PlaybackFileFitModeChanged } from '../bindings/events'
 import workerSrc from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
-import type { PDFItem, PlaybackState } from '../bindings/github.com/userfhy/PDFLoopPlayer/models'
+import type { PDFItem, PlaybackBookmark, PlaybackState } from '../bindings/github.com/userfhy/PDFLoopPlayer/models'
 import {
   DeletePDF,
   GetPDFData,
+  GetPlaybackBookmark,
   GetPlaybackSettings,
   GetPlaybackState,
   GetTheme,
@@ -16,8 +18,10 @@ import {
   OpenPlaybackWindow,
   PickFolder,
   PickPDFs,
+  ResumePlaybackWindow,
   ScanFolder,
   SendPlaybackCommand,
+  SetFileFitMode,
   UpdatePDFSettings,
   UpdatePlaybackSettings,
   SetTheme
@@ -26,8 +30,12 @@ import {
   base64ToBytes,
   base64ToObjectUrl,
   computeImageStyle,
+  computeMediaLayout,
+  fitModeOptions,
   getExtensionBadge,
+  isFitMode,
   mimeTypeForFilename,
+  resolveFitMode,
   type FitMode
 } from './media'
 import { changeLanguage, isLanguage, language, t } from './i18n'
@@ -47,6 +55,12 @@ const previewItem = ref<PDFItem | null>(null)
 const previewPage = ref(1)
 const previewTotalPages = ref(0)
 const previewCanvas = ref<HTMLCanvasElement | null>(null)
+const previewContent = ref<HTMLElement | null>(null)
+const previewSize = ref({ width: 0, height: 0 })
+const globalFitMode = ref<FitMode>('fit')
+const previewFitMode = computed(() => resolveFitMode(previewItem.value?.fitMode, globalFitMode.value))
+let previewSequence = 0
+let previewRedrawPending = false
 const previewLoading = ref(false)
 const previewRotation = ref(0)
 const previewPDF = shallowRef<pdfjsLib.PDFDocumentProxy | null>(null)
@@ -62,7 +76,13 @@ type RepeatMode = 'loop' | 'once'
 const playMode = ref<PlayMode>('sequential')
 const repeatMode = ref<RepeatMode>('loop')
 let playbackSettingsSavePromise: Promise<void> | null = null
+const startingPlayback = ref(false)
+const bookmarkLoading = ref(false)
+const playbackBookmark = ref<PlaybackBookmark | null>(null)
+const bookmarkItem = computed(() => items.value.find(item => item.id === playbackBookmark.value?.itemId))
+let bookmarkRequest = 0
 const remoteState = ref<PlaybackState>({
+  revision: 0,
   active: false,
   remote: false,
   screenName: '',
@@ -83,21 +103,23 @@ const remoteState = ref<PlaybackState>({
 })
 const remoteFitMode = ref<FitMode>('fit')
 let unsubscribePlaybackState: (() => void) | null = null
+let unsubscribePlaybackCount: (() => void) | null = null
+let unsubscribeFileFitMode: (() => void) | undefined
 let unsubscribeFileDrop: (() => void) | null = null
 
 const previewImageStyle = computed(() => {
   if (!previewImageNatural.value) return undefined
-  const maxWidth = Math.max(320, Math.min(window.innerWidth - 160, 1080))
-  const maxHeight = Math.max(300, window.innerHeight - 210)
+  const { width, height } = previewSize.value
+  if (!width || !height) return undefined
   return computeImageStyle(
     previewImageNatural.value.width,
     previewImageNatural.value.height,
     previewRotation.value,
-    maxWidth,
-    maxHeight,
-    maxHeight,
-    'fit',
-    0
+    width,
+    height,
+    height,
+    previewFitMode.value,
+    32
   )
 })
 
@@ -105,6 +127,7 @@ let toastTimer: ReturnType<typeof setTimeout> | undefined
 let saveHintTimer: ReturnType<typeof setTimeout> | undefined
 const saveTimers = new Map<string, ReturnType<typeof setTimeout>>()
 const inFlightSaves = new Map<string, Promise<void>>()
+const fitModeSaves = shallowRef(new Map<string, Promise<void>>())
 
 type Theme = 'dark' | 'light'
 const languageSaving = ref(false)
@@ -322,6 +345,23 @@ async function saveSettings(item: PDFItem) {
   await task
 }
 
+function saveFileFitMode(item: PDFItem, event: Event) {
+  const select = event.currentTarget as HTMLSelectElement
+  const mode = select.value
+  if ((mode !== 'inherit' && !isFitMode(mode)) || fitModeSaves.value.has(item.id)) return
+  const previous = item.fitMode
+  item.fitMode = mode
+  const task = SetFileFitMode(item.id, mode).catch(error => {
+    if (item.fitMode === mode) item.fitMode = previous
+    showError(error)
+  }).finally(() => {
+    const next = new Map(fitModeSaves.value)
+    next.delete(item.id)
+    fitModeSaves.value = next
+  })
+  fitModeSaves.value = new Map(fitModeSaves.value).set(item.id, task)
+}
+
 function scheduleSave(item: PDFItem) {
   const existingTimer = saveTimers.get(item.id)
   if (existingTimer) clearTimeout(existingTimer)
@@ -352,6 +392,7 @@ async function flushPendingSaves() {
   if (inFlightSaves.size > 0) {
     await Promise.all(Array.from(inFlightSaves.values()))
   }
+  await Promise.all(fitModeSaves.value.values())
   if (playbackSettingsSavePromise) {
     await playbackSettingsSavePromise
   }
@@ -363,6 +404,7 @@ async function loadPlaybackSettings() {
     if (settings) {
       playMode.value = settings.playMode === 'random' ? 'random' : 'sequential'
       repeatMode.value = settings.repeatMode === 'once' ? 'once' : 'loop'
+      if (isFitMode(settings.fitMode)) globalFitMode.value = settings.fitMode
     }
   } catch (error) {
     showError(error)
@@ -497,6 +539,8 @@ function revokePreviewImage() {
 }
 
 async function openPreview(item: PDFItem) {
+  const sequence = ++previewSequence
+  previewRedrawPending = false
   revokePreviewImage()
   void previewLoadingTask?.destroy()
   previewLoadingTask = null
@@ -508,7 +552,12 @@ async function openPreview(item: PDFItem) {
   previewTotalPages.value = item.mediaType === 'image' ? 1 : 0
   previewLoading.value = true
   try {
-    const base64 = await GetPDFData(item.id)
+    const [base64, settings] = await Promise.all([
+      GetPDFData(item.id),
+      isFitMode(item.fitMode) ? undefined : GetPlaybackSettings().catch(() => undefined)
+    ])
+    if (sequence !== previewSequence) return
+    if (isFitMode(settings?.fitMode)) globalFitMode.value = settings.fitMode
     if (base64 === null) throw new Error(t('emptyFile'))
 
     if (item.mediaType === 'image') {
@@ -516,6 +565,11 @@ async function openPreview(item: PDFItem) {
       await new Promise<void>((resolve, reject) => {
         const img = new Image()
         img.onload = () => {
+          if (sequence !== previewSequence) {
+            URL.revokeObjectURL(url)
+            resolve()
+            return
+          }
           previewImageNatural.value = { width: img.naturalWidth, height: img.naturalHeight }
           previewImageUrl.value = url
           resolve()
@@ -532,37 +586,41 @@ async function openPreview(item: PDFItem) {
     const bytes = base64ToBytes(base64)
     previewLoadingTask = pdfjsLib.getDocument({ data: bytes })
     const pdf = await previewLoadingTask.promise
+    if (sequence !== previewSequence) return
     previewPDF.value = pdf
     previewTotalPages.value = pdf.numPages
     await nextTick()
     await renderPreviewPage(pdf, 1)
   } catch (error) {
+    if (sequence !== previewSequence) return
     showError(error)
     revokePreviewImage()
     previewItem.value = null
   } finally {
-    previewLoading.value = false
+    if (sequence === previewSequence) previewLoading.value = false
   }
 }
 
 async function renderPreviewPage(pdf: pdfjsLib.PDFDocumentProxy, pageNumber: number) {
   const page = await pdf.getPage(pageNumber)
   const canvas = previewCanvas.value
-  if (!canvas) return
+  const stage = previewContent.value
+  if (!canvas || !stage || pdf !== previewPDF.value) return
   const context = canvas.getContext('2d')
   if (!context) return
 
-  const baseViewport = page.getViewport({ scale: 1, rotation: page.rotate + previewRotation.value })
-  const maxWidth = Math.max(320, Math.min(window.innerWidth - 160, 1080))
-  const maxHeight = Math.max(300, window.innerHeight - 210)
-  const scale = Math.min(maxWidth / baseViewport.width, maxHeight / baseViewport.height)
-  const viewport = page.getViewport({ scale, rotation: page.rotate + previewRotation.value })
-  const dpr = window.devicePixelRatio || 1
+  const rotation = page.rotate + previewRotation.value
+  const base = page.getViewport({ scale: 1, rotation })
+  const width = Math.max(1, stage.clientWidth)
+  const height = Math.max(1, stage.clientHeight)
+  const layout = computeMediaLayout(base.width, base.height, previewFitMode.value, width, height, height, 32)
+  const viewport = page.getViewport({ scale: layout.scale, rotation })
+  const dpr = Math.min(window.devicePixelRatio || 1, 2)
 
-  canvas.width = Math.floor(viewport.width * dpr)
-  canvas.height = Math.floor(viewport.height * dpr)
-  canvas.style.width = `${Math.floor(viewport.width)}px`
-  canvas.style.height = `${Math.floor(viewport.height)}px`
+  canvas.width = Math.max(1, Math.floor(viewport.width * dpr))
+  canvas.height = Math.max(1, Math.floor(viewport.height * dpr))
+  canvas.style.width = `${Math.max(1, Math.floor(layout.width))}px`
+  canvas.style.height = `${Math.max(1, Math.floor(layout.height))}px`
   await page.render({
     canvas,
     canvasContext: context,
@@ -573,36 +631,67 @@ async function renderPreviewPage(pdf: pdfjsLib.PDFDocumentProxy, pageNumber: num
 
 async function changePreviewPage(delta: number) {
   const pdf = previewPDF.value
-  if (!pdf) return
+  if (!pdf || previewLoading.value) return
   const next = Math.max(1, Math.min(previewTotalPages.value, previewPage.value + delta))
   if (next === previewPage.value) return
   previewLoading.value = true
   try {
     await renderPreviewPage(pdf, next)
-    previewPage.value = next
+    if (pdf === previewPDF.value) previewPage.value = next
   } catch (error) {
-    showError(error)
+    if (pdf === previewPDF.value) showError(error)
   } finally {
-    previewLoading.value = false
+    if (pdf === previewPDF.value) previewLoading.value = false
   }
 }
 
 async function rotatePreview(direction: number) {
-  if (!previewItem.value) return
+  if (!previewItem.value || previewLoading.value) return
   previewRotation.value = (previewRotation.value + direction + 360) % 360
-  if (previewItem.value.mediaType === 'image') return
-  if (!previewPDF.value) return
+  await redrawPreview()
+}
+
+async function redrawPreview() {
+  const pdf = previewPDF.value
+  if (!pdf) return
+  if (previewLoading.value) {
+    previewRedrawPending = true
+    return
+  }
   previewLoading.value = true
   try {
-    await renderPreviewPage(previewPDF.value, previewPage.value)
+    await renderPreviewPage(pdf, previewPage.value)
   } catch (error) {
-    showError(error)
+    if (pdf === previewPDF.value) showError(error)
   } finally {
-    previewLoading.value = false
+    if (pdf === previewPDF.value) previewLoading.value = false
   }
 }
 
+watch(previewContent, (stage, _, onCleanup) => {
+  if (!stage) return
+  const measure = () => {
+    const { clientWidth: width, clientHeight: height } = stage
+    if (width === previewSize.value.width && height === previewSize.value.height) return
+    previewSize.value = { width, height }
+    void redrawPreview()
+  }
+  measure()
+  const observer = new ResizeObserver(measure)
+  observer.observe(stage)
+  onCleanup(() => observer.disconnect())
+}, { flush: 'post' })
+watch(previewFitMode, redrawPreview)
+watch(previewLoading, busy => {
+  if (busy || !previewRedrawPending) return
+  previewRedrawPending = false
+  void redrawPreview()
+})
+
 function closePreview() {
+  previewSequence++
+  previewRedrawPending = false
+  previewLoading.value = false
   void previewLoadingTask?.destroy()
   previewLoadingTask = null
   previewPDF.value = null
@@ -619,16 +708,38 @@ async function loadScreens() {
   }
 }
 
-async function startPlayback(screenId: string) {
-  await flushPendingSaves()
-  if (enabledCount.value === 0) {
-    showError(t('enableAtLeastOne'))
-    return
-  }
+async function loadPlaybackBookmark() {
+  const request = ++bookmarkRequest
+  bookmarkLoading.value = true
   try {
-    await OpenPlaybackWindow(screenId)
+    const bookmark = await GetPlaybackBookmark()
+    if (request === bookmarkRequest) playbackBookmark.value = bookmark
+  } catch (error) {
+    if (request === bookmarkRequest) {
+      playbackBookmark.value = null
+      showError(error)
+    }
+  } finally {
+    if (request === bookmarkRequest) bookmarkLoading.value = false
+  }
+}
+
+async function startPlayback(screenId: string, resume = false) {
+  if (startingPlayback.value || (resume && (remoteState.value.active || bookmarkLoading.value))) return
+  startingPlayback.value = true
+  try {
+    await flushPendingSaves()
+    if (resume) {
+      await ResumePlaybackWindow(screenId)
+    } else if (enabledCount.value > 0) {
+      await OpenPlaybackWindow(screenId)
+    } else {
+      showError(t('enableAtLeastOne'))
+    }
   } catch (error) {
     showError(error)
+  } finally {
+    startingPlayback.value = false
   }
 }
 
@@ -641,7 +752,8 @@ function onRemoteFitModeChange() {
 }
 
 function applyPlaybackState(state: PlaybackState | null | undefined) {
-  if (!state) return
+  if (!state || state.revision < remoteState.value.revision) return
+  if (!state.active && state.revision > remoteState.value.revision) void loadPlaybackBookmark()
   remoteState.value = state
   if (state.fitMode) {
     remoteFitMode.value = state.fitMode as FitMode
@@ -680,7 +792,17 @@ onMounted(() => {
   unsubscribePlaybackState = Events.On('playback:state', ev => {
     applyPlaybackState(ev.data as PlaybackState)
   })
+  unsubscribePlaybackCount = Events.On(PlaybackCountChanged, ({ data }) => {
+    const item = items.value.find(entry => entry.id === data.id)
+    if (item) item.playCount = Math.max(item.playCount, data.playCount)
+  })
+  unsubscribeFileFitMode = Events.On(PlaybackFileFitModeChanged, ({ data }) => {
+    const item = items.value.find(entry => entry.id === data.id)
+    if (item) item.fitMode = data.fitMode
+    if (previewItem.value?.id === data.id) previewItem.value.fitMode = data.fitMode
+  })
   void GetPlaybackState().then(applyPlaybackState).catch(() => {})
+  void loadPlaybackBookmark()
   void loadItems()
   void loadScreens()
   void loadPlaybackSettings()
@@ -691,15 +813,16 @@ onBeforeUnmount(() => {
   window.removeEventListener('keydown', onGlobalKeydown)
   unsubscribePlaybackState?.()
   unsubscribePlaybackState = null
+  unsubscribePlaybackCount?.()
+  unsubscribeFileFitMode?.()
+  unsubscribePlaybackCount = null
   unsubscribeFileDrop?.()
   unsubscribeFileDrop = null
   if (toastTimer) clearTimeout(toastTimer)
   if (saveHintTimer) clearTimeout(saveHintTimer)
   for (const timer of saveTimers.values()) clearTimeout(timer)
   saveTimers.clear()
-  revokePreviewImage()
-  void previewLoadingTask?.destroy()
-  previewLoadingTask = null
+  closePreview()
 })
 </script>
 
@@ -789,7 +912,7 @@ onBeforeUnmount(() => {
             </span>
           </div>
           <div class="deck-row">
-            <button class="btn btn-primary" :disabled="enabledCount === 0" @click="startPlayback('current')">
+            <button class="btn btn-primary" :disabled="startingPlayback || enabledCount === 0" @click="startPlayback('current')">
               <svg viewBox="0 0 24 24" aria-hidden="true">
                 <polygon points="6 4 20 12 6 20 6 4" fill="currentColor" stroke="none" />
               </svg>
@@ -803,7 +926,7 @@ onBeforeUnmount(() => {
               </select>
               <button
                 class="btn btn-secondary"
-                :disabled="enabledCount === 0 || !selectedScreenId"
+                :disabled="startingPlayback || enabledCount === 0 || !selectedScreenId"
                 @click="startPlayback(selectedScreenId)"
               >
                 {{ t('playOnDisplay') }}
@@ -815,6 +938,36 @@ onBeforeUnmount(() => {
                 </svg>
               </button>
             </div>
+          </div>
+          <div class="playback-position">
+            <div class="playback-position-info">
+              <span class="pref-label">{{ t(remoteState.active ? 'currentPlaybackPosition' : 'lastPlaybackPosition') }}</span>
+              <template v-if="remoteState.active">
+                <template v-if="remoteState.pageNumber > 0">
+                  <strong :title="remoteState.itemName">{{ remoteState.itemName }}</strong>
+                  <span>{{ remoteState.mediaType === 'image' ? t('image') : t('pagePosition', { current: remoteState.pageNumber, total: remoteState.totalPages }) }}</span>
+                  <span>{{ remoteState.paused ? t('pausedWithTime', { seconds: remoteState.secondsLeft }) : t('countdown', { seconds: remoteState.secondsLeft }) }}</span>
+                </template>
+                <span v-else-if="!remoteState.errorMessage">{{ t('preparing') }}</span>
+                <span v-if="remoteState.errorMessage" class="playback-position-error">{{ remoteState.errorMessage }}</span>
+              </template>
+              <template v-else-if="playbackBookmark">
+                <strong :title="bookmarkItem?.name ?? playbackBookmark.itemName">{{ bookmarkItem?.name ?? playbackBookmark.itemName }}</strong>
+                <span>{{ playbackBookmark.mediaType === 'image' ? t('image') : t('pagePosition', { current: playbackBookmark.pageNumber, total: playbackBookmark.totalPages }) }}</span>
+                <span>{{ t('positionTimeLeft', { seconds: Math.ceil(playbackBookmark.remainingMs / 1000) }) }}</span>
+                <span v-if="!loading && !bookmarkItem?.enabled" class="playback-position-error">{{ t('resumeUnavailable') }}</span>
+              </template>
+              <span v-else>{{ t('noPlaybackPosition') }}</span>
+            </div>
+            <button
+              type="button"
+              class="btn btn-secondary"
+              :title="t('resumeOnSelectedDisplay')"
+              :disabled="startingPlayback || remoteState.active || bookmarkLoading || !bookmarkItem?.enabled"
+              @click="startPlayback(selectedScreenId || 'current', true)"
+            >
+              {{ t('resumeFromLastPosition') }}
+            </button>
           </div>
           <div class="playback-prefs-row">
             <div class="pref-item">
@@ -940,6 +1093,8 @@ onBeforeUnmount(() => {
                 <th>{{ t('file') }}</th>
                 <th>{{ t('duration') }}</th>
                 <th>{{ t('rotation') }}</th>
+                <th>{{ t('fileFitMode') }}</th>
+                <th class="col-play-count">{{ t('playCount') }}</th>
                 <th>{{ t('enabled') }}</th>
                 <th class="col-actions">{{ t('actions') }}</th>
               </tr>
@@ -1047,6 +1202,19 @@ onBeforeUnmount(() => {
                   </select>
                 </td>
                 <td>
+                  <select
+                    :value="item.fitMode"
+                    class="select-control"
+                    :aria-label="t('fileFitMode')"
+                    :disabled="fitModeSaves.has(item.id)"
+                    @change="saveFileFitMode(item, $event)"
+                  >
+                    <option value="inherit">{{ t('inheritFitMode') }}</option>
+                    <option v-for="option in fitModeOptions" :key="option.value" :value="option.value">{{ t(option.label) }}</option>
+                  </select>
+                </td>
+                <td class="col-play-count">{{ item.playCount }}</td>
+                <td>
                   <label class="switch" :title="item.enabled ? t('disableFile') : t('enableFile')">
                     <input v-model="item.enabled" type="checkbox" @change="saveSettings(item)" />
                     <span class="slider"></span>
@@ -1138,11 +1306,7 @@ onBeforeUnmount(() => {
 
         <div class="remote-controls">
           <select v-model="remoteFitMode" class="select-control" :aria-label="t('remoteFitMode')" @change="onRemoteFitModeChange">
-            <option value="fit">{{ t('fit') }}</option>
-            <option value="fill">{{ t('fill') }}</option>
-            <option value="stretch">{{ t('stretch') }}</option>
-            <option value="width">{{ t('fitWidth') }}</option>
-            <option value="height">{{ t('fitHeight') }}</option>
+            <option v-for="option in fitModeOptions" :key="option.value" :value="option.value">{{ t(option.label) }}</option>
           </select>
 
           <button class="btn btn-secondary" :title="t('previousMedia')" @click="sendRemoteCommand('prev')">
@@ -1224,7 +1388,7 @@ onBeforeUnmount(() => {
             </svg>
           </button>
         </header>
-        <div class="preview-content">
+        <div ref="previewContent" class="preview-content">
           <div v-if="previewLoading" class="preview-loading">{{ t('renderingPreview') }}</div>
           <img
             v-if="previewItem.mediaType === 'image' && previewImageUrl"

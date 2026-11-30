@@ -2,21 +2,30 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import * as pdfjsLib from 'pdfjs-dist'
 import { Events } from '@wailsio/runtime'
+import { PlaybackFileFitModeChanged } from '../bindings/events'
 import workerSrc from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
-import type { PDFItem } from '../bindings/github.com/userfhy/PDFLoopPlayer/models'
+import type { PDFItem, PlaybackBookmark } from '../bindings/github.com/userfhy/PDFLoopPlayer/models'
 import {
   ClosePlaybackWindow,
   GetPDFData,
+  GetPlaybackBookmark,
   GetPlaybackSettings,
   GetTheme,
   ListPDFs,
-  ReportPlaybackState
+  FinishPlaybackVisit,
+  ReportPlaybackState,
+  SetFileFitMode,
+  SetPlaybackFitMode
 } from '../bindings/github.com/userfhy/PDFLoopPlayer/appservice'
 import {
   base64ToBytes,
   base64ToObjectUrl,
   computeImageStyle,
+  computeMediaLayout,
+  fitModeOptions,
+  isFitMode,
   mimeTypeForFilename,
+  resolveFitMode,
   type FitMode,
   type PlaybackCommand
 } from './media'
@@ -27,7 +36,12 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = workerSrc
 type PlayMode = 'sequential' | 'random'
 type RepeatMode = 'loop' | 'once'
 
-const isRemoteMode = new URLSearchParams(window.location.search).get('remote') === '1'
+const query = new URLSearchParams(window.location.search)
+const isRemoteMode = query.get('remote') === '1'
+const session = query.get('session') ?? ''
+const resumeFromBookmark = query.get('resume') === '1'
+let reportSequence = 0
+let frameReady = false
 let unsubscribeTheme: (() => void) | null = null
 
 function applyTheme(value: unknown) {
@@ -49,14 +63,23 @@ const imageUrl = ref('')
 const displayedMediaType = ref<'pdf' | 'image'>('pdf')
 const imageNatural = ref<{ width: number; height: number } | null>(null)
 const currentRotation = ref(0)
-const fitMode = ref<FitMode>('fit')
+const globalFitMode = ref<FitMode>('fit')
+const pendingFileModes = ref(new Map<string, { mode: FitMode; token: symbol }>())
+let unsubscribeFileFitMode: (() => void) | undefined
+let fitModeChanged = false
+let fitModeSave = Promise.resolve()
+let redrawPending = false
+let disposed = false
+let playedThroughPage = 0
 let resizeTimer: ReturnType<typeof setTimeout> | undefined
 const loading = ref(true)
 const hasVisibleFrame = ref(false)
 let renderSequence = 0
 const paused = ref(false)
 const playbackError = shallowRef<(() => string) | null>(null)
-const errorMessage = computed(() => playbackError.value?.() ?? '')
+const fitModeError = ref('')
+const playCountError = ref('')
+const errorMessage = computed(() => playbackError.value?.() || fitModeError.value || playCountError.value)
 const controlsVisible = ref(!isRemoteMode)
 const failedIDs = new Set<string>()
 const rotations = new Map<string, number>()
@@ -70,6 +93,11 @@ let totalDurationMs = 0
 let deadline = 0
 
 const currentItem = computed(() => playlist.value[itemIndex.value] ?? null)
+const fitMode = computed(() => {
+  const item = currentItem.value
+  const pending = item ? pendingFileModes.value.get(item.id) : undefined
+  return resolveFitMode(pending?.mode ?? item?.fitMode, globalFitMode.value)
+})
 const isCurrentImage = computed(() => currentItem.value?.mediaType === 'image')
 const secondsUntilAdvance = ref(0)
 const progressPercent = ref(0)
@@ -95,7 +123,20 @@ const imageStyle = computed(() => {
 })
 
 function syncRemoteState() {
-  void ReportPlaybackState({
+  if (disposed) return
+  const item = currentItem.value
+  const position: PlaybackBookmark | null = frameReady && item ? {
+    itemId: item.id,
+    itemName: item.name,
+    mediaType: item.mediaType,
+    pageNumber: pageNumber.value,
+    totalPages: totalPages.value,
+    remainingMs: Math.floor(timeLeft()),
+    playedThroughPage,
+    updatedAt: ''
+  } : null
+  void ReportPlaybackState(session, ++reportSequence, {
+    revision: 0,
     active: true,
     remote: isRemoteMode,
     screenName: '',
@@ -113,7 +154,7 @@ function syncRemoteState() {
     progress: progressPercent.value,
     rotation: currentRotation.value,
     errorMessage: errorMessage.value
-  })
+  }, position).catch(() => {})
 }
 
 function revokeImageUrl() {
@@ -141,8 +182,12 @@ function durationForPage(item: PDFItem, pages: number) {
   return Math.max(1, seconds) * 1000
 }
 
-function updateCountdownState() {
-  const leftMs = paused.value ? remainingMs : Math.max(0, deadline - Date.now())
+function timeLeft() {
+  return paused.value ? remainingMs : Math.max(0, deadline - Date.now())
+}
+
+function updateCountdownState(report = true) {
+  const leftMs = timeLeft()
   const nextSeconds = Math.max(0, Math.ceil(leftMs / 1000))
   const nextProgress = totalDurationMs > 0
     ? Math.round((Math.min(totalDurationMs, Math.max(0, totalDurationMs - leftMs)) / totalDurationMs) * 100)
@@ -150,36 +195,33 @@ function updateCountdownState() {
   const changed = nextSeconds !== secondsUntilAdvance.value || nextProgress !== progressPercent.value
   secondsUntilAdvance.value = nextSeconds
   progressPercent.value = nextProgress
-  if (changed) syncRemoteState()
+  if (report && changed) syncRemoteState()
 }
 
-function scheduleNext(duration = durationForPage(currentItem.value!, totalPages.value), resetTotal = true) {
+function scheduleNext(savedRemaining?: number) {
   clearSchedule()
-  if (paused.value || !currentItem.value) return
-  if (resetTotal || totalDurationMs <= 0) {
-    totalDurationMs = duration
-  }
-  remainingMs = duration
-  deadline = Date.now() + duration
-  updateCountdownState()
+  const item = currentItem.value
+  if (disposed || !item || !frameReady) return
+  totalDurationMs = durationForPage(item, totalPages.value)
+  remainingMs = savedRemaining === undefined ? totalDurationMs : Math.max(0, Math.min(savedRemaining, totalDurationMs))
+  deadline = Date.now() + remainingMs
+  updateCountdownState(false)
   syncRemoteState()
+  if (paused.value) return
   countdown = setInterval(updateCountdownState, 200)
-  timer = setTimeout(() => void nextPage(), duration)
+  timer = setTimeout(() => void nextPage(true), remainingMs)
 }
 
 async function renderPage() {
-  if (isCurrentImage.value) {
-    syncRemoteState()
-    return
-  }
+  if (isCurrentImage.value) return false
   const pdf = pdfDocument.value
   const target = canvas.value
   const targetPageNumber = pageNumber.value
-  if (!pdf || !target) return
+  if (!pdf || !target || disposed) return false
 
   const renderId = ++renderSequence
   const page = await pdf.getPage(targetPageNumber)
-  if (renderId !== renderSequence || pdf !== pdfDocument.value || targetPageNumber !== pageNumber.value) return
+  if (renderId !== renderSequence || pdf !== pdfDocument.value || targetPageNumber !== pageNumber.value) return false
 
   const rotation = (page.rotate + currentRotation.value) % 360
   const base = page.getViewport({ scale: 1, rotation })
@@ -187,46 +229,14 @@ async function renderPage() {
   const viewportHeight = window.innerHeight
   const toolbarShown = !isRemoteMode && controlsVisible.value
   const safeHeight = toolbarShown ? Math.max(1, viewportHeight - 92) : viewportHeight
-  const widthScale = viewportWidth / base.width
-  const heightScale = viewportHeight / base.height
-  let scale: number
-  let cssWidth: number
-  let cssHeight: number
-
-  switch (fitMode.value) {
-    case 'fill':
-      scale = Math.max(widthScale, heightScale)
-      cssWidth = base.width * scale
-      cssHeight = base.height * scale
-      break
-    case 'stretch':
-      scale = Math.min(Math.max(widthScale, heightScale), 3)
-      cssWidth = viewportWidth
-      cssHeight = viewportHeight
-      break
-    case 'width':
-      scale = widthScale
-      cssWidth = viewportWidth
-      cssHeight = base.height * scale
-      break
-    case 'height':
-      scale = safeHeight / base.height
-      cssWidth = base.width * scale
-      cssHeight = safeHeight
-      break
-    default:
-      scale = Math.min((viewportWidth - 32) / base.width, (safeHeight - 32) / base.height)
-      cssWidth = base.width * scale
-      cssHeight = base.height * scale
-  }
-
-  const viewport = page.getViewport({ scale, rotation })
+  const layout = computeMediaLayout(base.width, base.height, fitMode.value, viewportWidth, viewportHeight, safeHeight, 32)
+  const viewport = page.getViewport({ scale: layout.scale, rotation })
   const dpr = Math.min(window.devicePixelRatio || 1, 2)
   const buffer = document.createElement('canvas')
   buffer.width = Math.max(1, Math.floor(viewport.width * dpr))
   buffer.height = Math.max(1, Math.floor(viewport.height * dpr))
   const context = buffer.getContext('2d')
-  if (!context) return
+  if (!context) return false
 
   await page.render({
     canvas: buffer,
@@ -236,16 +246,19 @@ async function renderPage() {
   }).promise
 
   // Keep the last complete frame visible while PDF.js renders the next page.
-  if (renderId !== renderSequence || pdf !== pdfDocument.value || targetPageNumber !== pageNumber.value || target !== canvas.value) return
+  if (renderId !== renderSequence || pdf !== pdfDocument.value || targetPageNumber !== pageNumber.value || target !== canvas.value) return false
+  const targetContext = target.getContext('2d')
+  if (!targetContext) return false
   target.width = buffer.width
   target.height = buffer.height
-  target.style.width = `${Math.floor(cssWidth)}px`
-  target.style.height = `${Math.floor(cssHeight)}px`
-  target.getContext('2d')?.drawImage(buffer, 0, 0)
+  target.style.width = `${Math.floor(layout.width)}px`
+  target.style.height = `${Math.floor(layout.height)}px`
+  targetContext.drawImage(buffer, 0, 0)
+  if (targetPageNumber === playedThroughPage + 1) playedThroughPage = targetPageNumber
   displayedMediaType.value = 'pdf'
   revokeImageUrl()
   hasVisibleFrame.value = true
-  syncRemoteState()
+  return true
 }
 
 function buildRoundQueue(source: PDFItem[], avoidFirstId = ''): PDFItem[] {
@@ -262,10 +275,12 @@ function buildRoundQueue(source: PDFItem[], avoidFirstId = ''): PDFItem[] {
   return list
 }
 
-async function tryLoadItemAt(index: number, initialPage: 'first' | 'last'): Promise<boolean> {
+async function tryLoadItemAt(index: number, initialPage: 'first' | 'last', bookmark?: PlaybackBookmark): Promise<boolean> {
   const item = playlist.value[index]
-  if (!item || failedIDs.has(item.id)) return false
+  if (disposed || !item || failedIDs.has(item.id)) return false
   loading.value = true
+  frameReady = false
+  playedThroughPage = 0
   renderSequence++
   playbackError.value = null
   try {
@@ -281,6 +296,11 @@ async function tryLoadItemAt(index: number, initialPage: 'first' | 'last'): Prom
       await new Promise<void>((resolve, reject) => {
         const img = new Image()
         img.onload = () => {
+          if (disposed) {
+            URL.revokeObjectURL(url)
+            resolve()
+            return
+          }
           const previousUrl = imageUrl.value
           imageNatural.value = { width: img.naturalWidth, height: img.naturalHeight }
           imageUrl.value = url
@@ -295,37 +315,48 @@ async function tryLoadItemAt(index: number, initialPage: 'first' | 'last'): Prom
         }
         img.src = url
       })
+      if (disposed) return false
       itemIndex.value = index
       totalPages.value = 1
       pageNumber.value = 1
+      playedThroughPage = 1
       currentRotation.value = rotations.get(item.id) ?? item.rotation
       hasLoadedAny = true
       lastLoadedId = item.id
       await nextTick()
+      frameReady = true
       loading.value = false
-      scheduleNext()
+      scheduleNext(bookmark?.mediaType === 'image' ? bookmark.remainingMs : undefined)
       return true
     }
 
     const bytes = base64ToBytes(base64)
     pdfLoadingTask = pdfjsLib.getDocument({ data: bytes })
     const pdf = await pdfLoadingTask.promise
+    if (disposed) return false
     itemIndex.value = index
     pdfDocument.value = pdf
     totalPages.value = pdf.numPages
-    pageNumber.value = initialPage === 'last' ? pdf.numPages : 1
+    const savedPDF = bookmark?.mediaType === 'pdf' ? bookmark : undefined
+    const samePageCount = savedPDF?.totalPages === pdf.numPages
+    pageNumber.value = savedPDF
+      ? Math.min(pdf.numPages, Math.max(1, savedPDF.pageNumber))
+      : initialPage === 'last' ? pdf.numPages : 1
+    if (samePageCount && savedPDF) playedThroughPage = savedPDF.playedThroughPage
     currentRotation.value = rotations.get(item.id) ?? item.rotation
+    await nextTick()
+    if (!(await renderPage())) throw new Error(t('pageRenderFailed'))
     hasLoadedAny = true
     lastLoadedId = item.id
-    await nextTick()
-    await renderPage()
+    frameReady = true
     loading.value = false
-    scheduleNext()
+    scheduleNext(samePageCount ? savedPDF?.remainingMs : undefined)
     return true
   } catch (error) {
+    if (disposed) return false
     failedIDs.add(item.id)
     const detail = error instanceof Error ? error.message : String(error)
-    playbackError.value = () => t('skippedFile', { name: item.name, error: detail })
+    playbackError.value = () => t(bookmark ? 'resumeFileFailed' : 'skippedFile', { name: item.name, error: detail })
     syncRemoteState()
     return false
   }
@@ -336,7 +367,7 @@ async function finishOrLoop(): Promise<boolean> {
     loading.value = false
     clearSchedule()
     if (hasLoadedAny) {
-      ClosePlaybackWindow()
+      void ClosePlaybackWindow().catch(() => {})
       return true
     }
     playbackError.value = () => t('noPlayableFiles')
@@ -367,7 +398,7 @@ async function loadForward(startIndex: number): Promise<boolean> {
   for (let i = startIndex; i < playlist.value.length; i++) {
     if (await tryLoadItemAt(i, 'first')) return true
   }
-  return finishOrLoop()
+  return disposed ? false : finishOrLoop()
 }
 
 async function loadBackward(startIndex: number): Promise<boolean> {
@@ -387,91 +418,133 @@ async function loadBackward(startIndex: number): Promise<boolean> {
   return false
 }
 
-async function nextPage() {
-  clearSchedule()
-  if (!currentItem.value) return
-  loading.value = true
+async function turnPDFPage(page: number) {
+  const previousPage = pageNumber.value
+  pageNumber.value = page
   try {
-    if (pageNumber.value < totalPages.value) {
-      pageNumber.value++
-      await renderPage()
-      loading.value = false
-      scheduleNext()
-      return
-    }
-    await loadForward(itemIndex.value + 1)
-  } catch (error) {
+    if (!(await renderPage())) throw new Error(t('pageRenderFailed'))
+    frameReady = true
+    playbackError.value = null
     loading.value = false
-    playbackError.value = () => error instanceof Error ? error.message : String(error)
     scheduleNext()
+  } catch (error) {
+    if (disposed) return
+    // The canvas still shows the old page. Keep its saved position and allow retry.
+    pageNumber.value = previousPage
+    frameReady = true
+    remainingMs = timeLeft()
+    paused.value = true
+    updateCountdownState(false)
+    playbackError.value = () => error instanceof Error ? error.message : String(error)
+    loading.value = false
+    syncRemoteState()
   }
+}
+
+async function nextPage(automatic = false) {
+  const item = currentItem.value
+  if (!item || loading.value || !frameReady) return
+  clearSchedule()
+  loading.value = true
+  frameReady = false
+  if (pageNumber.value < totalPages.value) {
+    await turnPDFPage(pageNumber.value + 1)
+    return
+  }
+  // Retire an elapsed visit; only count it if every page was displayed.
+  if (automatic) {
+    try {
+      await FinishPlaybackVisit(session, ++reportSequence, item.id, playedThroughPage === totalPages.value)
+      playCountError.value = ''
+    } catch (error) {
+      playCountError.value = error instanceof Error ? error.message : String(error)
+    }
+    if (disposed) return
+  }
+  await loadForward(itemIndex.value + 1)
 }
 
 async function previousPage() {
+  if (loading.value || !currentItem.value || !frameReady) return
+  if (pageNumber.value === 1 && itemIndex.value === 0 && repeatMode.value === 'once') return
   clearSchedule()
-  if (!currentItem.value) return
   loading.value = true
-  try {
-    if (pageNumber.value > 1) {
-      pageNumber.value--
-      await renderPage()
-      loading.value = false
-      scheduleNext()
-      return
-    }
-    if (itemIndex.value === 0 && repeatMode.value === 'once') {
-      loading.value = false
-      scheduleNext()
-      return
-    }
-    const previousIndex = itemIndex.value > 0 ? itemIndex.value - 1 : playlist.value.length - 1
-    await loadBackward(previousIndex)
-  } catch (error) {
-    loading.value = false
-    playbackError.value = () => error instanceof Error ? error.message : String(error)
-    syncRemoteState()
+  frameReady = false
+  if (pageNumber.value > 1) {
+    await turnPDFPage(pageNumber.value - 1)
+    return
   }
+  const previousIndex = itemIndex.value > 0 ? itemIndex.value - 1 : playlist.value.length - 1
+  await loadBackward(previousIndex)
 }
 
 function togglePause() {
-  if (!currentItem.value) return
+  if (loading.value || !frameReady) return
   if (!paused.value) {
-    remainingMs = Math.max(0, deadline - Date.now())
+    remainingMs = timeLeft()
     paused.value = true
     clearSchedule()
-    updateCountdownState()
+    updateCountdownState(false)
     syncRemoteState()
   } else {
     paused.value = false
-    scheduleNext(remainingMs || 1000, false)
+    scheduleNext(remainingMs)
   }
 }
 
-async function rotate(direction: number) {
-  if (!currentItem.value) return
-  currentRotation.value = (currentRotation.value + direction + 360) % 360
-  rotations.set(currentItem.value.id, currentRotation.value)
-  if (isCurrentImage.value) {
-    syncRemoteState()
+function requestRedraw() {
+  if (loading.value) {
+    redrawPending = true
     return
   }
-  loading.value = true
-  try {
-    await renderPage()
-  } catch (error) {
+  void renderPage().catch(error => {
+    if (disposed || loading.value) return
     playbackError.value = () => error instanceof Error ? error.message : String(error)
     syncRemoteState()
-  } finally {
-    loading.value = false
+  })
+}
+
+function changeFitMode(mode: unknown) {
+  if (!isFitMode(mode)) return
+  const item = currentItem.value
+  const file = item && isFitMode(item.fitMode) ? item : undefined
+  const pending = { mode, token: Symbol() }
+  if (file) pendingFileModes.value.set(file.id, pending)
+  else {
+    fitModeChanged = true
+    globalFitMode.value = mode
   }
+
+  // Serialize writes so fast toggles cannot persist out of order.
+  fitModeSave = fitModeSave.then(async () => {
+    try {
+      if (file) {
+        await SetFileFitMode(file.id, mode)
+        file.fitMode = mode
+      } else {
+        await SetPlaybackFitMode(mode)
+      }
+      fitModeError.value = ''
+    } catch (error) {
+      fitModeError.value = error instanceof Error ? error.message : String(error)
+    } finally {
+      if (file && pendingFileModes.value.get(file.id)?.token === pending.token) pendingFileModes.value.delete(file.id)
+      if (!disposed) syncRemoteState()
+    }
+  })
+}
+
+function rotate(direction: number) {
+  if (loading.value || !frameReady || !currentItem.value) return
+  currentRotation.value = (currentRotation.value + direction + 360) % 360
+  rotations.set(currentItem.value.id, currentRotation.value)
+  requestRedraw()
 }
 
 function onResize() {
   viewportSize.value = { width: window.innerWidth, height: window.innerHeight }
   if (resizeTimer) clearTimeout(resizeTimer)
-  resizeTimer = setTimeout(() => {
-    void renderPage()
-  }, 120)
+  resizeTimer = setTimeout(requestRedraw, 120)
 }
 
 function showControls() {
@@ -512,10 +585,7 @@ function handleRemoteCommand(command: PlaybackCommand | null | undefined) {
       void rotate(90)
       break
     case 'fitMode':
-      if (['fit', 'fill', 'stretch', 'width', 'height'].includes(command.value)) {
-        fitMode.value = command.value as FitMode
-        void renderPage()
-      }
+      changeFitMode(command.value)
       break
     case 'exit':
       void ClosePlaybackWindow()
@@ -527,8 +597,16 @@ watch(language, () => {
   if (errorMessage.value) syncRemoteState()
 })
 
-watch(controlsVisible, () => {
-  void renderPage()
+watch(controlsVisible, requestRedraw)
+watch([() => currentItem.value?.id, fitMode], ([id, mode], [previousID, previousMode]) => {
+  if (id !== previousID || mode === previousMode) return
+  requestRedraw()
+  if (!disposed) syncRemoteState()
+})
+watch(loading, busy => {
+  if (busy || !redrawPending) return
+  redrawPending = false
+  requestRedraw()
 })
 
 onMounted(async () => {
@@ -537,6 +615,10 @@ onMounted(async () => {
   window.addEventListener('resize', onResize)
   unsubscribeCommand = Events.On('playback:command', ev => {
     handleRemoteCommand(ev.data as PlaybackCommand)
+  })
+  unsubscribeFileFitMode = Events.On(PlaybackFileFitModeChanged, ({ data }) => {
+    const item = rawPlaylist.value.find(entry => entry.id === data.id)
+    if (item) item.fitMode = data.fitMode
   })
   let receivedThemeChange = false
   unsubscribeTheme = Events.On('theme:changed', ev => {
@@ -547,20 +629,36 @@ onMounted(async () => {
     if (!receivedThemeChange) applyTheme(theme)
   }).catch(() => {})
   try {
-    const [items, settings] = await Promise.all([
+    const [items, settings, bookmark] = await Promise.all([
       ListPDFs(),
-      GetPlaybackSettings()
+      GetPlaybackSettings(),
+      resumeFromBookmark ? GetPlaybackBookmark() : null
     ])
+    if (disposed) return
     playMode.value = settings?.playMode === 'random' ? 'random' : 'sequential'
     repeatMode.value = settings?.repeatMode === 'once' ? 'once' : 'loop'
+    if (!fitModeChanged && isFitMode(settings?.fitMode)) globalFitMode.value = settings.fitMode
     rawPlaylist.value = (items ?? []).filter(item => item.enabled)
+    playlist.value = buildRoundQueue(rawPlaylist.value)
+    if (resumeFromBookmark) {
+      const index = playlist.value.findIndex(item => item.id === bookmark?.itemId)
+      if (!bookmark || index < 0) throw new Error(t('resumeUnavailable'))
+      if (playMode.value === 'random' && index > 0) {
+        const [item] = playlist.value.splice(index, 1)
+        playlist.value.unshift(item)
+      }
+      if (!(await tryLoadItemAt(playMode.value === 'random' ? 0 : index, 'first', bookmark))) {
+        loading.value = false
+        syncRemoteState()
+      }
+      return
+    }
     if (!rawPlaylist.value.length) {
       playbackError.value = () => t('noEnabledFiles')
       loading.value = false
       syncRemoteState()
       return
     }
-    playlist.value = buildRoundQueue(rawPlaylist.value)
     await loadForward(0)
   } catch (error) {
     playbackError.value = () => error instanceof Error ? error.message : String(error)
@@ -570,12 +668,15 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+  disposed = true
+  renderSequence++
   window.removeEventListener('keydown', onKeydown)
   window.removeEventListener('mousemove', showControls)
   window.removeEventListener('resize', onResize)
   unsubscribeCommand?.()
   unsubscribeCommand = null
   unsubscribeTheme?.()
+  unsubscribeFileFitMode?.()
   unsubscribeTheme = null
   if (resizeTimer) clearTimeout(resizeTimer)
   clearSchedule()
@@ -638,12 +739,8 @@ onBeforeUnmount(() => {
         <div class="playback-buttons">
           <label class="fit-mode-control">
             <span>{{ t('display') }}</span>
-            <select v-model="fitMode" :aria-label="t('fitMode')" @change="renderPage">
-              <option value="fit">{{ t('fit') }}</option>
-              <option value="fill">{{ t('fill') }}</option>
-              <option value="stretch">{{ t('stretch') }}</option>
-              <option value="width">{{ t('fitWidth') }}</option>
-              <option value="height">{{ t('fitHeight') }}</option>
+            <select :value="fitMode" :aria-label="t('fitMode')" @change="changeFitMode(($event.target as HTMLSelectElement).value)">
+              <option v-for="option in fitModeOptions" :key="option.value" :value="option.value">{{ t(option.label) }}</option>
             </select>
           </label>
 
@@ -665,7 +762,7 @@ onBeforeUnmount(() => {
             {{ paused ? t('resume') : t('pause') }}
           </button>
 
-          <button :title="t('nextMedia') + ' (→ / PageDown)'" @click="nextPage">
+          <button :title="t('nextMedia') + ' (→ / PageDown)'" @click="nextPage()">
             {{ t('next') }}
             <svg viewBox="0 0 24 24" aria-hidden="true">
               <path d="m9 18 6-6-6-6" />

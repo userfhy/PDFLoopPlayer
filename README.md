@@ -20,7 +20,9 @@ PDFLoopPlayer is a lightweight Windows desktop app for managing and presenting l
 ### Full-screen playback
 
 - Start full-screen playback on the primary display or open a separate playback window on a selected display, including a second monitor or projector.
-- Choose a display mode: fit, fill (may crop), stretch to fill (may distort), fit width, or fit height.
+- Choose a display mode: fit, fill (may crop), stretch to fill (may distort), fit width, or fit height. The last global selection is restored the next time you start playback. Each playlist entry can override it in the Display mode column; previews use the same mode.
+- The playlist shows completed plays per file. A play counts when the final page or image finishes its timer; skipping past it or exiting early does not count.
+- The main window shows the current file, page, and countdown. When playback stops before finishing, the last position is saved in SQLite. After reopening the app, use **Resume from last position** to continue on the selected display with the remaining time. The regular playback buttons still start from the beginning.
 - Configure automatic playback by setting a duration per page or a total duration for each PDF.
 - Rotate pages during playback. Move the mouse to reveal the playback controls.
 - Keyboard shortcuts: `Left` / `PageUp` for previous page, `Right` / `PageDown` for next page, `Space` to pause or resume, `R` to rotate clockwise, and `Esc` to close the playback window.

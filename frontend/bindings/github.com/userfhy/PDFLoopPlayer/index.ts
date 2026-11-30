@@ -7,7 +7,10 @@ export {
 };
 
 export type {
+    FileFitModeUpdate,
     PDFItem,
+    PlaybackBookmark,
+    PlaybackCountUpdate,
     PlaybackSettings,
     PlaybackState,
     ScreenOption

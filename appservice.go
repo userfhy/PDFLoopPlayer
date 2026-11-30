@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -32,6 +33,8 @@ type PDFItem struct {
 	FileSize      int64  `json:"fileSize"`
 	ModifiedAt    string `json:"modifiedAt"`
 	Rotation      int    `json:"rotation"`
+	PlayCount     int64  `json:"playCount"`
+	FitMode       string `json:"fitMode"`
 }
 
 type ScreenOption struct {
@@ -43,9 +46,11 @@ type ScreenOption struct {
 type PlaybackSettings struct {
 	PlayMode   string `json:"playMode"`
 	RepeatMode string `json:"repeatMode"`
+	FitMode    string `json:"fitMode"`
 }
 
 type PlaybackState struct {
+	Revision     uint64 `json:"revision"`
 	Active       bool   `json:"active"`
 	Remote       bool   `json:"remote"`
 	ScreenName   string `json:"screenName"`
@@ -78,6 +83,10 @@ type AppService struct {
 	stateLock          sync.Mutex
 	playbackState      PlaybackState
 	playbackSession    uint64
+	playbackReport     uint64
+	playbackCompletion uint64
+	playbackCheckpoint *playbackCheckpoint
+	bookmarkWrittenAt  time.Time
 	english            atomic.Bool
 	languageLock       sync.Mutex
 	themeLock          sync.Mutex
@@ -137,6 +146,7 @@ func isSupportedMediaPath(path string) bool {
 
 func (s *AppService) close() error {
 	if s.db != nil {
+		s.flushPlaybackBookmark()
 		return s.db.Close()
 	}
 	return nil
@@ -155,9 +165,22 @@ func (s *AppService) initDB() error {
 			sort_order INTEGER NOT NULL DEFAULT 0,
 			file_size INTEGER NOT NULL DEFAULT 0,
 			modified_at TEXT NOT NULL DEFAULT '',
-			rotation INTEGER NOT NULL DEFAULT 0
+			rotation INTEGER NOT NULL DEFAULT 0,
+			play_count INTEGER NOT NULL DEFAULT 0,
+			fit_mode TEXT NOT NULL DEFAULT 'inherit'
 		);
 		CREATE INDEX IF NOT EXISTS idx_pdf_items_sort ON pdf_items(sort_order);
+		CREATE TABLE IF NOT EXISTS playback_bookmark (
+			slot INTEGER PRIMARY KEY CHECK (slot = 1),
+			item_id TEXT NOT NULL,
+			item_name TEXT NOT NULL,
+			media_type TEXT NOT NULL,
+			page_number INTEGER NOT NULL,
+			total_pages INTEGER NOT NULL,
+			remaining_ms INTEGER NOT NULL,
+			played_through_page INTEGER NOT NULL,
+			updated_at TEXT NOT NULL
+		);
 		CREATE TABLE IF NOT EXISTS app_settings (
 			key TEXT PRIMARY KEY,
 			value TEXT NOT NULL
@@ -172,8 +195,9 @@ func (s *AppService) initDB() error {
 			('play_mode', 'sequential'),
 			('repeat_mode', 'loop'),
 			('language', 'en'),
-			('theme', 'light');
-	`); err != nil {
+			('theme', 'light'),
+			('fit_mode', ?);
+	`, defaultFitMode); err != nil {
 		return fmt.Errorf("initialize default app settings: %w", err)
 	}
 
@@ -181,7 +205,7 @@ func (s *AppService) initDB() error {
 	if err != nil {
 		return fmt.Errorf("检查播放列表数据库结构失败: %w", err)
 	}
-	hasRotation := false
+	columns := make(map[string]bool)
 	for rows.Next() {
 		var cid, notNull, primaryKey int
 		var name, columnType string
@@ -190,9 +214,7 @@ func (s *AppService) initDB() error {
 			rows.Close()
 			return fmt.Errorf("读取播放列表数据库结构失败: %w", err)
 		}
-		if name == "rotation" {
-			hasRotation = true
-		}
+		columns[name] = true
 	}
 	if err := rows.Err(); err != nil {
 		rows.Close()
@@ -201,21 +223,29 @@ func (s *AppService) initDB() error {
 	if err := rows.Close(); err != nil {
 		return fmt.Errorf("关闭数据库结构查询失败: %w", err)
 	}
-	if !hasRotation {
-		if _, err := s.db.Exec(`ALTER TABLE pdf_items ADD COLUMN rotation INTEGER NOT NULL DEFAULT 0`); err != nil {
+	for _, migration := range []struct{ column, sql string }{
+		{"rotation", `ALTER TABLE pdf_items ADD COLUMN rotation INTEGER NOT NULL DEFAULT 0`},
+		{"play_count", `ALTER TABLE pdf_items ADD COLUMN play_count INTEGER NOT NULL DEFAULT 0`},
+		{"fit_mode", `ALTER TABLE pdf_items ADD COLUMN fit_mode TEXT NOT NULL DEFAULT 'inherit'`},
+	} {
+		if columns[migration.column] {
+			continue
+		}
+		if _, err := s.db.Exec(migration.sql); err != nil {
 			return fmt.Errorf("升级播放列表数据库失败: %w", err)
 		}
 	}
 	return nil
 }
 
-// GetPlaybackSettings 返回全局播放方式（顺序/随机）与播放次数（循环/单次）设置。
+// GetPlaybackSettings 返回播放顺序、循环方式和显示模式设置。
 func (s *AppService) GetPlaybackSettings() (PlaybackSettings, error) {
 	settings := PlaybackSettings{
 		PlayMode:   "sequential",
 		RepeatMode: "loop",
+		FitMode:    defaultFitMode,
 	}
-	rows, err := s.db.Query(`SELECT key, value FROM app_settings WHERE key IN ('play_mode', 'repeat_mode')`)
+	rows, err := s.db.Query(`SELECT key, value FROM app_settings WHERE key IN ('play_mode', 'repeat_mode', 'fit_mode')`)
 	if err != nil {
 		return settings, err
 	}
@@ -234,6 +264,10 @@ func (s *AppService) GetPlaybackSettings() (PlaybackSettings, error) {
 		case "repeat_mode":
 			if value == "loop" || value == "once" {
 				settings.RepeatMode = value
+			}
+		case "fit_mode":
+			if validFitMode(value) {
+				settings.FitMode = value
 			}
 		}
 	}
@@ -281,7 +315,7 @@ func newID() (string, error) {
 func (s *AppService) ListPDFs() ([]PDFItem, error) {
 	rows, err := s.db.Query(`
 		SELECT id, path, name, enabled, page_duration, total_duration,
-		       timing_mode, sort_order, file_size, modified_at, rotation
+		       timing_mode, sort_order, file_size, modified_at, rotation, play_count, fit_mode
 		FROM pdf_items ORDER BY sort_order ASC, name COLLATE NOCASE ASC
 	`)
 	if err != nil {
@@ -296,7 +330,7 @@ func (s *AppService) ListPDFs() ([]PDFItem, error) {
 		if err := rows.Scan(
 			&item.ID, &item.Path, &item.Name, &enabled,
 			&item.PageDuration, &item.TotalDuration, &item.TimingMode,
-			&item.SortOrder, &item.FileSize, &item.ModifiedAt, &item.Rotation,
+			&item.SortOrder, &item.FileSize, &item.ModifiedAt, &item.Rotation, &item.PlayCount, &item.FitMode,
 		); err != nil {
 			return nil, err
 		}
@@ -549,12 +583,22 @@ func (s *AppService) GetPlaybackState() PlaybackState {
 }
 
 // ReportPlaybackState 由播放窗口上报当前播放进度与状态，并广播给主窗口。
-func (s *AppService) ReportPlaybackState(state PlaybackState) {
+func (s *AppService) ReportPlaybackState(session string, sequence uint64, state PlaybackState, position *PlaybackBookmark) {
 	s.stateLock.Lock()
-	if !s.playbackState.Active {
+	if !s.sessionMatches(session) || sequence <= s.playbackReport {
 		s.stateLock.Unlock()
 		return
 	}
+	s.playbackReport = sequence
+	s.updateBookmarkLocked(position, state.Paused, time.Now())
+	if position == nil {
+		// The next page hasn't finished rendering; keep the last displayed position.
+		previous := s.playbackState
+		state.ItemName, state.ItemIndex, state.TotalItems = previous.ItemName, previous.ItemIndex, previous.TotalItems
+		state.PageNumber, state.TotalPages, state.MediaType = previous.PageNumber, previous.TotalPages, previous.MediaType
+		state.SecondsLeft, state.Progress = previous.SecondsLeft, previous.Progress
+	}
+	state.Revision = s.playbackState.Revision + 1
 	state.Active = true
 	state.Remote = s.playbackState.Remote
 	if state.ScreenName == "" {
@@ -599,11 +643,20 @@ func (s *AppService) ListScreens() ([]ScreenOption, error) {
 // OpenPlaybackWindow opens the playback view fullscreen on the requested display.
 // Use "current" to follow the active control window, or "primary" as a fallback.
 func (s *AppService) OpenPlaybackWindow(screenID string) error {
+	return s.openPlaybackWindow(screenID, false)
+}
+
+func (s *AppService) openPlaybackWindow(screenID string, resume bool) error {
 	if s.app == nil {
 		return errors.New(s.localized("应用尚未初始化", "The application is not initialized"))
 	}
 	s.playbackLock.Lock()
 	defer s.playbackLock.Unlock()
+	if resume {
+		if err := s.checkResumeBookmark(); err != nil {
+			return err
+		}
+	}
 
 	var target *application.Screen
 	switch screenID {
@@ -649,27 +702,39 @@ func (s *AppService) OpenPlaybackWindow(screenID string) error {
 	}
 	isRemote := (mainScreen != nil && target.ID != mainScreen.ID) || (mainScreen == nil && !target.IsPrimary)
 	screenName := strings.TrimSpace(target.Name)
+	settings, err := s.GetPlaybackSettings()
+	if err != nil {
+		return err
+	}
 
 	if existing, ok := s.app.Window.GetByName("pdf-playback"); ok {
 		existing.Close()
 	}
 
 	s.stateLock.Lock()
+	s.flushBookmarkLocked(time.Now())
 	s.playbackSession++
+	s.playbackReport = 0
+	s.playbackCompletion = 0
+	s.playbackCheckpoint = nil
 	sessionID := s.playbackSession
 	initialState := PlaybackState{
+		Revision:   s.playbackState.Revision + 1,
 		Active:     true,
 		Remote:     isRemote,
 		ScreenName: screenName,
-		FitMode:    "fit",
+		FitMode:    settings.FitMode,
 	}
 	s.playbackState = initialState
 	s.stateLock.Unlock()
 	s.app.Event.Emit("playback:state", initialState)
 
-	playbackURL := "/?playback=1"
+	playbackURL := "/?playback=1&session=" + strconv.FormatUint(sessionID, 10)
 	if isRemote {
-		playbackURL = "/?playback=1&remote=1"
+		playbackURL += "&remote=1"
+	}
+	if resume {
+		playbackURL += "&resume=1"
 	}
 	window := s.app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Name:             "pdf-playback",
@@ -702,10 +767,13 @@ func (s *AppService) clearPlaybackSession(sessionID uint64) {
 		s.stateLock.Unlock()
 		return
 	}
-	s.playbackState = PlaybackState{}
+	s.flushBookmarkLocked(time.Now())
+	s.playbackCheckpoint = nil
+	state := PlaybackState{Revision: s.playbackState.Revision + 1}
+	s.playbackState = state
 	s.stateLock.Unlock()
 	if s.app != nil {
-		s.app.Event.Emit("playback:state", PlaybackState{})
+		s.app.Event.Emit("playback:state", state)
 	}
 }
 

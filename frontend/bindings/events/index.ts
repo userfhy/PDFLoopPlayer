@@ -14,6 +14,16 @@ import "../github.com/wailsapp/wails/v3/internal/eventcreate.js";
 export const LanguageChanged = "language:changed";
 
 /**
+ * Name of the custom event "playback:count-changed".
+ */
+export const PlaybackCountChanged = "playback:count-changed";
+
+/**
+ * Name of the custom event "playback:file-fit-mode-changed".
+ */
+export const PlaybackFileFitModeChanged = "playback:file-fit-mode-changed";
+
+/**
  * Name of the custom event "theme:changed".
  */
 export const ThemeChanged = "theme:changed";

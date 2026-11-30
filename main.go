@@ -124,6 +124,7 @@ func main() {
 	trayMenu.AddSeparator()
 	addTrayItem("退出 PDFLoopPlayer", "Quit PDFLoopPlayer", func(_ *application.Context) {
 		quitting.Store(true)
+		service.flushPlaybackBookmark()
 		app.Quit()
 	})
 

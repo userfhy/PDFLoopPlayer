@@ -28,6 +28,13 @@ export function DeletePDF(id: string): $CancellablePromise<void> {
 }
 
 /**
+ * FinishPlaybackVisit retires the bookmark and counts a complete visit in the same transaction.
+ */
+export function FinishPlaybackVisit(session: string, sequence: number, id: string, completed: boolean): $CancellablePromise<void> {
+    return $Call.ByID(1517689231, session, sequence, id, completed);
+}
+
+/**
  * GetLanguage returns the saved interface language.
  */
 export function GetLanguage(): $CancellablePromise<string> {
@@ -42,7 +49,14 @@ export function GetPDFData(id: string): $CancellablePromise<string | null> {
 }
 
 /**
- * GetPlaybackSettings 返回全局播放方式（顺序/随机）与播放次数（循环/单次）设置。
+ * GetPlaybackBookmark reads the last position stored in SQLite.
+ */
+export function GetPlaybackBookmark(): $CancellablePromise<$models.PlaybackBookmark | null> {
+    return $Call.ByID(2478353967);
+}
+
+/**
+ * GetPlaybackSettings 返回播放顺序、循环方式和显示模式设置。
  */
 export function GetPlaybackSettings(): $CancellablePromise<$models.PlaybackSettings> {
     return $Call.ByID(3774355662);
@@ -108,8 +122,15 @@ export function PickPDFs(): $CancellablePromise<$models.PDFItem[] | null> {
 /**
  * ReportPlaybackState 由播放窗口上报当前播放进度与状态，并广播给主窗口。
  */
-export function ReportPlaybackState(state: $models.PlaybackState): $CancellablePromise<void> {
-    return $Call.ByID(1827277090, state);
+export function ReportPlaybackState(session: string, sequence: number, state: $models.PlaybackState, position: $models.PlaybackBookmark | null): $CancellablePromise<void> {
+    return $Call.ByID(1827277090, session, sequence, state, position);
+}
+
+/**
+ * ResumePlaybackWindow opens the selected screen with the saved playback position.
+ */
+export function ResumePlaybackWindow(screenID: string): $CancellablePromise<void> {
+    return $Call.ByID(4212365936, screenID);
 }
 
 /**
@@ -127,10 +148,24 @@ export function SendPlaybackCommand(action: string, value: string): $Cancellable
 }
 
 /**
+ * SetFileFitMode saves a display mode override for one playlist entry.
+ */
+export function SetFileFitMode(id: string, mode: string): $CancellablePromise<void> {
+    return $Call.ByID(3790501148, id, mode);
+}
+
+/**
  * SetLanguage saves the interface language and notifies open windows.
  */
 export function SetLanguage(language: string): $CancellablePromise<void> {
     return $Call.ByID(3466733304, language);
+}
+
+/**
+ * SetPlaybackFitMode saves the last display mode for future playback windows.
+ */
+export function SetPlaybackFitMode(mode: string): $CancellablePromise<void> {
+    return $Call.ByID(706795405, mode);
 }
 
 /**
