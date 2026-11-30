@@ -25,6 +25,10 @@ PDFLoopPlayer is a lightweight Windows desktop app for managing and presenting l
 - Rotate pages during playback. Move the mouse to reveal the playback controls.
 - Keyboard shortcuts: `Left` / `PageUp` for previous page, `Right` / `PageDown` for next page, `Space` to pause or resume, `R` to rotate clockwise, and `Esc` to close the playback window.
 
+## Screenshot
+
+![index](./screenshot/image1.png)
+
 ### Window and system tray
 
 - Minimize the main window to the taskbar. Closing it hides the app in the system tray instead of exiting.
@@ -34,7 +38,7 @@ PDFLoopPlayer is a lightweight Windows desktop app for managing and presenting l
 ### Appearance and local storage
 
 - Use the language selector at the top of the main window to switch between Simplified Chinese and English. Simplified Chinese is the default, and your choice is saved across restarts.
-- Light theme is enabled by default; switch themes in the main window. The preference is stored locally in WebView2 site data.
+- Light theme is enabled by default; the selected theme is saved in the local SQLite settings database and shared with the playback window.
 - Playlist entries and playback settings are stored in a local SQLite database.
 - PDFs and images are read from their original local paths. They are not uploaded or copied into the app database.
 
@@ -132,7 +136,7 @@ The SQLite database is stored under the current Windows user's application data 
 
 It stores playlist metadata, such as file paths, enabled state, sort order, and timing settings—not the contents of the source files. Removing an item or uninstalling the app does not delete the original file. If a source file is moved or deleted, its playlist entry remains until you select the file again or remove the entry.
 
-The theme preference is stored in the current user's WebView2 site data. Clearing that data resets the theme preference but does not affect the SQLite playlist database.
+The theme preference is stored in the local SQLite settings database alongside the other app settings. Clearing WebView2 site data does not reset it.
 
 ## Usage notes and limitations
 

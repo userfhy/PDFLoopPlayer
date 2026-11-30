@@ -45,6 +45,17 @@
   --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.04);
   --shadow-card: 0 1px 3px rgba(15, 23, 42, 0.05), 0 4px 14px rgba(15, 23, 42, 0.03);
   --shadow-modal: 0 24px 64px rgba(15, 23, 42, 0.22);
+
+  --playback-control-bg: rgba(255, 255, 255, 0.9);
+  --playback-control-border: rgba(15, 23, 42, 0.12);
+  --playback-control-shadow: 0 18px 48px rgba(15, 23, 42, 0.2);
+  --playback-control-text: #111827;
+  --playback-control-muted: #6b7280;
+  --playback-control-surface: rgba(15, 23, 42, 0.05);
+  --playback-control-hover: rgba(15, 23, 42, 0.1);
+  --playback-control-track: rgba(15, 23, 42, 0.1);
+  --playback-countdown-bg: rgba(15, 23, 42, 0.08);
+  --playback-select-option-bg: #ffffff;
 }
 
 :root[data-theme="dark"] {
@@ -90,6 +101,17 @@
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.25);
   --shadow-card: 0 2px 10px rgba(0, 0, 0, 0.26);
   --shadow-modal: 0 28px 80px rgba(0, 0, 0, 0.65);
+
+  --playback-control-bg: rgba(20, 23, 29, 0.88);
+  --playback-control-border: rgba(255, 255, 255, 0.12);
+  --playback-control-shadow: 0 18px 48px rgba(0, 0, 0, 0.55);
+  --playback-control-text: #f3f4f6;
+  --playback-control-muted: #9ca3af;
+  --playback-control-surface: rgba(255, 255, 255, 0.07);
+  --playback-control-hover: rgba(255, 255, 255, 0.15);
+  --playback-control-track: rgba(255, 255, 255, 0.08);
+  --playback-countdown-bg: rgba(255, 255, 255, 0.1);
+  --playback-select-option-bg: #181b20;
 }
 
 * {
@@ -1322,7 +1344,7 @@ button:disabled {
   background: rgba(17, 19, 23, 0.85);
   color: #e5e7eb;
   font-size: 12px;
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  border: 1px solid var(--playback-control-border);
 }
 
 .preview-footer {
@@ -1350,7 +1372,7 @@ button:disabled {
   display: grid;
   place-items: center;
   overflow: hidden;
-  color: #f9fafb;
+  color: var(--playback-control-text);
   background: #06070a;
   user-select: none;
 }
@@ -1411,10 +1433,10 @@ button:disabled {
   width: min(980px, calc(100vw - 28px));
   padding: 10px 14px;
   border-radius: 14px;
-  background: rgba(20, 23, 29, 0.84);
+  background: var(--playback-control-bg);
   backdrop-filter: blur(18px);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55);
+  border: 1px solid var(--playback-control-border);
+  box-shadow: var(--playback-control-shadow);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1428,7 +1450,7 @@ button:disabled {
   left: 0;
   right: 0;
   height: 2px;
-  background: rgba(255, 255, 255, 0.08);
+  background: var(--playback-control-track);
 }
 
 .playback-progress-bar {
@@ -1451,7 +1473,7 @@ button:disabled {
   white-space: nowrap;
   font-size: 13px;
   font-weight: 600;
-  color: #f9fafb;
+  color: var(--playback-control-text);
 }
 
 .playback-meta {
@@ -1459,7 +1481,7 @@ button:disabled {
   align-items: center;
   gap: 8px;
   font-size: 11px;
-  color: #9ca3af;
+  color: var(--playback-control-muted);
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
@@ -1467,8 +1489,8 @@ button:disabled {
 .playback-countdown-pill {
   padding: 1px 7px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.1);
-  color: #e5e7eb;
+  background: var(--playback-countdown-bg);
+  color: var(--playback-control-text);
 }
 
 .playback-buttons {
@@ -1487,16 +1509,16 @@ button:disabled {
   height: 32px;
   padding: 0 10px;
   border-radius: 8px;
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  background: rgba(255, 255, 255, 0.07);
-  color: #f3f4f6;
+  border: 1px solid var(--playback-control-border);
+  background: var(--playback-control-surface);
+  color: var(--playback-control-text);
   font-size: 12px;
   font-weight: 500;
   transition: background-color 0.15s ease, border-color 0.15s ease;
 }
 
 .playback-buttons button:hover {
-  background: rgba(255, 255, 255, 0.15);
+  background: var(--playback-control-hover);
 }
 
 .playback-buttons button svg {
@@ -1534,7 +1556,7 @@ button:disabled {
   align-items: center;
   gap: 6px;
   font-size: 11px;
-  color: #9ca3af;
+  color: var(--playback-control-muted);
   white-space: nowrap;
 }
 
@@ -1543,16 +1565,16 @@ button:disabled {
   max-width: 170px;
   padding: 0 8px;
   border-radius: 8px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  background: rgba(255, 255, 255, 0.08);
-  color: #f3f4f6;
+  border: 1px solid var(--playback-control-border);
+  background: var(--playback-control-surface);
+  color: var(--playback-control-text);
   font-size: 12px;
   outline: none;
 }
 
 .fit-mode-control select option {
-  background: #181b20;
-  color: #f3f4f6;
+  background: var(--playback-select-option-bg);
+  color: var(--playback-control-text);
 }
 
 .controls-fade-enter-active,

@@ -27,8 +27,8 @@ func openLanguageTestService(t *testing.T, path string) *AppService {
 func TestInterfaceLanguagePersists(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "settings.db")
 	s := openLanguageTestService(t, path)
-	if got := s.GetLanguage(); got != languageChinese {
-		t.Fatalf("default language = %q, want %q", got, languageChinese)
+	if got := s.GetLanguage(); got != languageEnglish {
+		t.Fatalf("default language = %q, want %q", got, languageEnglish)
 	}
 	for _, want := range []string{languageEnglish, languageChinese} {
 		if err := s.SetLanguage(want); err != nil {

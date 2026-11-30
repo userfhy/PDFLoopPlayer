@@ -13,3 +13,8 @@ import "../github.com/wailsapp/wails/v3/internal/eventcreate.js";
  */
 export const LanguageChanged = "language:changed";
 
+/**
+ * Name of the custom event "theme:changed".
+ */
+export const ThemeChanged = "theme:changed";
+

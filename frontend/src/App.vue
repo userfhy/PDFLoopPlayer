@@ -9,6 +9,7 @@ import {
   GetPDFData,
   GetPlaybackSettings,
   GetPlaybackState,
+  GetTheme,
   ListPDFs,
   ListScreens,
   MovePDF,
@@ -18,7 +19,8 @@ import {
   ScanFolder,
   SendPlaybackCommand,
   UpdatePDFSettings,
-  UpdatePlaybackSettings
+  UpdatePlaybackSettings,
+  SetTheme
 } from '../bindings/github.com/userfhy/PDFLoopPlayer/appservice'
 import {
   base64ToBytes,
@@ -106,7 +108,8 @@ const inFlightSaves = new Map<string, Promise<void>>()
 
 type Theme = 'dark' | 'light'
 const languageSaving = ref(false)
-const theme = ref<Theme>(localStorage.getItem('pdf-loop-player-theme') === 'dark' ? 'dark' : 'light')
+const theme = ref<Theme>('light')
+const themeSaving = ref(false)
 document.documentElement.dataset.theme = theme.value
 
 function openExternalLink(url: string) {
@@ -135,10 +138,32 @@ function toggleLanguage() {
   void persistLanguage(language.value === 'en' ? 'zh-CN' : 'en')
 }
 
-function toggleTheme() {
-  theme.value = theme.value === 'dark' ? 'light' : 'dark'
-  document.documentElement.dataset.theme = theme.value
-  localStorage.setItem('pdf-loop-player-theme', theme.value)
+async function loadTheme() {
+  try {
+    const savedTheme = await GetTheme()
+    theme.value = savedTheme === 'dark' ? 'dark' : 'light'
+    document.documentElement.dataset.theme = theme.value
+  } catch (error) {
+    showError(error)
+  }
+}
+
+async function toggleTheme() {
+  if (themeSaving.value) return
+  const previousTheme = theme.value
+  const nextTheme: Theme = previousTheme === 'dark' ? 'light' : 'dark'
+  theme.value = nextTheme
+  document.documentElement.dataset.theme = nextTheme
+  themeSaving.value = true
+  try {
+    await SetTheme(nextTheme)
+  } catch (error) {
+    theme.value = previousTheme
+    document.documentElement.dataset.theme = previousTheme
+    showError(error)
+  } finally {
+    themeSaving.value = false
+  }
 }
 
 const enabledCount = computed(() => items.value.filter(item => item.enabled).length)
@@ -659,6 +684,7 @@ onMounted(() => {
   void loadItems()
   void loadScreens()
   void loadPlaybackSettings()
+  void loadTheme()
 })
 
 onBeforeUnmount(() => {
@@ -712,6 +738,7 @@ onBeforeUnmount(() => {
           class="btn btn-subtle"
           :aria-label="theme === 'dark' ? t('lightTheme') : t('darkTheme')"
           :title="theme === 'dark' ? t('lightTheme') : t('darkTheme')"
+          :disabled="themeSaving"
           @click="toggleTheme"
         >
           <svg v-if="theme === 'dark'" viewBox="0 0 24 24" aria-hidden="true">

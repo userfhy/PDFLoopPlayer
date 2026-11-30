@@ -9,6 +9,7 @@ declare module "@wailsio/runtime" {
     namespace Events {
         interface CustomEvents {
             "language:changed": string;
+            "theme:changed": string;
         }
     }
 }

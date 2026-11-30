@@ -8,6 +8,7 @@ import {
   ClosePlaybackWindow,
   GetPDFData,
   GetPlaybackSettings,
+  GetTheme,
   ListPDFs,
   ReportPlaybackState
 } from '../bindings/github.com/userfhy/PDFLoopPlayer/appservice'
@@ -27,6 +28,12 @@ type PlayMode = 'sequential' | 'random'
 type RepeatMode = 'loop' | 'once'
 
 const isRemoteMode = new URLSearchParams(window.location.search).get('remote') === '1'
+let unsubscribeTheme: (() => void) | null = null
+
+function applyTheme(value: unknown) {
+  const theme = value === 'dark' ? 'dark' : 'light'
+  document.documentElement.dataset.theme = theme
+}
 
 const rawPlaylist = ref<PDFItem[]>([])
 const playlist = ref<PDFItem[]>([])
@@ -39,11 +46,14 @@ const pdfDocument = shallowRef<pdfjsLib.PDFDocumentProxy | null>(null)
 let pdfLoadingTask: pdfjsLib.PDFDocumentLoadingTask | null = null
 const canvas = ref<HTMLCanvasElement | null>(null)
 const imageUrl = ref('')
+const displayedMediaType = ref<'pdf' | 'image'>('pdf')
 const imageNatural = ref<{ width: number; height: number } | null>(null)
 const currentRotation = ref(0)
 const fitMode = ref<FitMode>('fit')
 let resizeTimer: ReturnType<typeof setTimeout> | undefined
 const loading = ref(true)
+const hasVisibleFrame = ref(false)
+let renderSequence = 0
 const paused = ref(false)
 const playbackError = shallowRef<(() => string) | null>(null)
 const errorMessage = computed(() => playbackError.value?.() ?? '')
@@ -164,8 +174,13 @@ async function renderPage() {
   }
   const pdf = pdfDocument.value
   const target = canvas.value
+  const targetPageNumber = pageNumber.value
   if (!pdf || !target) return
-  const page = await pdf.getPage(pageNumber.value)
+
+  const renderId = ++renderSequence
+  const page = await pdf.getPage(targetPageNumber)
+  if (renderId !== renderSequence || pdf !== pdfDocument.value || targetPageNumber !== pageNumber.value) return
+
   const rotation = (page.rotate + currentRotation.value) % 360
   const base = page.getViewport({ scale: 1, rotation })
   const viewportWidth = window.innerWidth
@@ -207,18 +222,29 @@ async function renderPage() {
 
   const viewport = page.getViewport({ scale, rotation })
   const dpr = Math.min(window.devicePixelRatio || 1, 2)
-  target.width = Math.max(1, Math.floor(viewport.width * dpr))
-  target.height = Math.max(1, Math.floor(viewport.height * dpr))
-  target.style.width = `${Math.floor(cssWidth)}px`
-  target.style.height = `${Math.floor(cssHeight)}px`
-  const context = target.getContext('2d')
+  const buffer = document.createElement('canvas')
+  buffer.width = Math.max(1, Math.floor(viewport.width * dpr))
+  buffer.height = Math.max(1, Math.floor(viewport.height * dpr))
+  const context = buffer.getContext('2d')
   if (!context) return
+
   await page.render({
-    canvas: target,
+    canvas: buffer,
     canvasContext: context,
     viewport,
     transform: dpr === 1 ? undefined : [dpr, 0, 0, dpr, 0, 0]
   }).promise
+
+  // Keep the last complete frame visible while PDF.js renders the next page.
+  if (renderId !== renderSequence || pdf !== pdfDocument.value || targetPageNumber !== pageNumber.value || target !== canvas.value) return
+  target.width = buffer.width
+  target.height = buffer.height
+  target.style.width = `${Math.floor(cssWidth)}px`
+  target.style.height = `${Math.floor(cssHeight)}px`
+  target.getContext('2d')?.drawImage(buffer, 0, 0)
+  displayedMediaType.value = 'pdf'
+  revokeImageUrl()
+  hasVisibleFrame.value = true
   syncRemoteState()
 }
 
@@ -240,12 +266,12 @@ async function tryLoadItemAt(index: number, initialPage: 'first' | 'last'): Prom
   const item = playlist.value[index]
   if (!item || failedIDs.has(item.id)) return false
   loading.value = true
+  renderSequence++
   playbackError.value = null
   try {
     await pdfLoadingTask?.destroy()
     pdfLoadingTask = null
     pdfDocument.value = null
-    revokeImageUrl()
 
     const base64 = await GetPDFData(item.id)
     if (!base64) throw new Error(t('emptyFile'))
@@ -255,8 +281,12 @@ async function tryLoadItemAt(index: number, initialPage: 'first' | 'last'): Prom
       await new Promise<void>((resolve, reject) => {
         const img = new Image()
         img.onload = () => {
+          const previousUrl = imageUrl.value
           imageNatural.value = { width: img.naturalWidth, height: img.naturalHeight }
           imageUrl.value = url
+          displayedMediaType.value = 'image'
+          hasVisibleFrame.value = true
+          if (previousUrl) URL.revokeObjectURL(previousUrl)
           resolve()
         }
         img.onerror = () => {
@@ -508,6 +538,14 @@ onMounted(async () => {
   unsubscribeCommand = Events.On('playback:command', ev => {
     handleRemoteCommand(ev.data as PlaybackCommand)
   })
+  let receivedThemeChange = false
+  unsubscribeTheme = Events.On('theme:changed', ev => {
+    receivedThemeChange = true
+    applyTheme(ev.data)
+  })
+  void GetTheme().then(theme => {
+    if (!receivedThemeChange) applyTheme(theme)
+  }).catch(() => {})
   try {
     const [items, settings] = await Promise.all([
       ListPDFs(),
@@ -537,6 +575,8 @@ onBeforeUnmount(() => {
   window.removeEventListener('resize', onResize)
   unsubscribeCommand?.()
   unsubscribeCommand = null
+  unsubscribeTheme?.()
+  unsubscribeTheme = null
   if (resizeTimer) clearTimeout(resizeTimer)
   clearSchedule()
   if (controlsTimer) clearTimeout(controlsTimer)
@@ -557,14 +597,14 @@ onBeforeUnmount(() => {
       :class="{ 'playback-stage-safe': !isRemoteMode && controlsVisible && (fitMode === 'fit' || fitMode === 'height') }"
     >
       <img
-        v-if="isCurrentImage && imageUrl"
+        v-if="displayedMediaType === 'image' && imageUrl"
         :src="imageUrl"
         :alt="currentItem?.name ?? t('imagePlayback')"
         class="playback-image"
         :style="imageStyle"
       />
-      <canvas v-else ref="canvas" class="playback-canvas"></canvas>
-      <div v-if="loading" class="playback-loading">{{ t('loadingPlayback') }}</div>
+      <canvas v-show="displayedMediaType === 'pdf'" ref="canvas" class="playback-canvas"></canvas>
+      <div v-if="loading && !hasVisibleFrame" class="playback-loading">{{ t('loadingPlayback') }}</div>
       <div v-if="errorMessage" class="playback-error">{{ errorMessage }}</div>
     </div>
 

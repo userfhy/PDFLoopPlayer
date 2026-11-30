@@ -80,6 +80,7 @@ type AppService struct {
 	playbackSession    uint64
 	english            atomic.Bool
 	languageLock       sync.Mutex
+	themeLock          sync.Mutex
 	updateTrayLanguage func()
 }
 
@@ -164,6 +165,16 @@ func (s *AppService) initDB() error {
 	`)
 	if err != nil {
 		return fmt.Errorf("初始化数据库表失败: %w", err)
+	}
+
+	if _, err := s.db.Exec(`
+		INSERT OR IGNORE INTO app_settings (key, value) VALUES
+			('play_mode', 'sequential'),
+			('repeat_mode', 'loop'),
+			('language', 'en'),
+			('theme', 'light');
+	`); err != nil {
+		return fmt.Errorf("initialize default app settings: %w", err)
 	}
 
 	rows, err := s.db.Query(`PRAGMA table_info(pdf_items)`)

@@ -56,6 +56,13 @@ export function GetPlaybackState(): $CancellablePromise<$models.PlaybackState> {
 }
 
 /**
+ * GetTheme returns the saved application theme, defaulting to light.
+ */
+export function GetTheme(): $CancellablePromise<string> {
+    return $Call.ByID(1536563871);
+}
+
+/**
  * ListPDFs 返回播放列表，按 sort_order 升序排列。
  */
 export function ListPDFs(): $CancellablePromise<$models.PDFItem[] | null> {
@@ -124,6 +131,13 @@ export function SendPlaybackCommand(action: string, value: string): $Cancellable
  */
 export function SetLanguage(language: string): $CancellablePromise<void> {
     return $Call.ByID(3466733304, language);
+}
+
+/**
+ * SetTheme saves the application theme and notifies other open windows.
+ */
+export function SetTheme(theme: string): $CancellablePromise<void> {
+    return $Call.ByID(2347999659, theme);
 }
 
 export function UpdatePDFSettings(id: string, enabled: boolean, pageDuration: number, totalDuration: number, timingMode: string, rotation: number): $CancellablePromise<void> {
