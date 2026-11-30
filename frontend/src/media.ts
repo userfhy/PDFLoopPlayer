@@ -35,6 +35,7 @@ const IMAGE_MIME_MAP: Record<string, string> = {
 }
 
 export function getExtensionBadge(name: string, mediaType: string): string {
+  if (mediaType === 'text') return 'TXT'
   if (mediaType !== 'image') return 'PDF'
   const dot = name.lastIndexOf('.')
   if (dot < 0) return 'IMG'

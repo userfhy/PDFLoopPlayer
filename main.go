@@ -39,7 +39,7 @@ func main() {
 
 	app := application.New(application.Options{
 		Name:        "PDFLoopPlayer",
-		Description: service.localized("本地 PDF 播放列表管理器", "Local PDF playlist manager"),
+		Description: service.localized("本地文档和图片播放列表管理器", "Local document and image playlist manager"),
 		SingleInstance: &application.SingleInstanceOptions{
 			UniqueID: "com.userfhy.pdfloopplayer",
 			OnSecondInstanceLaunch: func(_ application.SecondInstanceData) {

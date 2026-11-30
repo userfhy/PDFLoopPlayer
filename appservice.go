@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -133,6 +134,8 @@ func mediaTypeForPath(path string) string {
 	switch strings.ToLower(filepath.Ext(path)) {
 	case ".pdf":
 		return "pdf"
+	case ".txt":
+		return "text"
 	case ".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".svg", ".avif":
 		return "image"
 	default:
@@ -344,15 +347,16 @@ func (s *AppService) ListPDFs() ([]PDFItem, error) {
 	return items, rows.Err()
 }
 
-// PickPDFs 使用 Windows 原生文件选择框添加一个或多个 PDF 或常见图片文件。
+// PickPDFs 使用 Windows 原生文件选择框添加一个或多个受支持的文件。
 func (s *AppService) PickPDFs() ([]PDFItem, error) {
 	if s.app == nil {
 		return nil, errors.New(s.localized("应用尚未初始化", "The application is not initialized"))
 	}
 	paths, err := s.app.Dialog.OpenFile().
-		SetTitle(s.localized("选择要加入播放列表的 PDF 或图片", "Choose PDFs or images to add to the playlist")).
-		AddFilter(s.localized("PDF 与图片文件", "PDF and image files"), "*.pdf;*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.gif;*.svg;*.avif").
+		SetTitle(s.localized("选择要加入播放列表的文件", "Choose files to add to the playlist")).
+		AddFilter(s.localized("所有支持的文件", "All supported files"), "*.pdf;*.txt;*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.gif;*.svg;*.avif").
 		AddFilter(s.localized("PDF 文件", "PDF files"), "*.pdf").
+		AddFilter(s.localized("纯文本文件", "Text files"), "*.txt").
 		AddFilter(s.localized("常见图片文件", "Image files"), "*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.gif;*.svg;*.avif").
 		CanChooseFiles(true).
 		CanChooseDirectories(false).
@@ -369,13 +373,13 @@ func (s *AppService) PickPDFs() ([]PDFItem, error) {
 	return s.ListPDFs()
 }
 
-// PickFolder 选择一个目录，将目录第一层中的 PDF 与图片加入播放列表。
+// PickFolder 选择一个目录，将目录第一层中的受支持文件加入播放列表。
 func (s *AppService) PickFolder() ([]PDFItem, error) {
 	if s.app == nil {
 		return nil, errors.New(s.localized("应用尚未初始化", "The application is not initialized"))
 	}
 	folder, err := s.app.Dialog.OpenFile().
-		SetTitle(s.localized("选择包含 PDF 或图片的文件夹", "Choose a folder containing PDFs or images")).
+		SetTitle(s.localized("选择包含播放文件的文件夹", "Choose a folder containing files to play")).
 		CanChooseDirectories(true).
 		CanChooseFiles(false).
 		PromptForSingleSelection()
@@ -388,7 +392,7 @@ func (s *AppService) PickFolder() ([]PDFItem, error) {
 	return s.ScanFolder(folder)
 }
 
-// ScanFolder 扫描目录第一层的 PDF 与常见图片；不会递归扫描子目录。
+// ScanFolder 扫描目录第一层的受支持文件；不会递归扫描子目录。
 func (s *AppService) ScanFolder(folder string) ([]PDFItem, error) {
 	folder = strings.TrimSpace(folder)
 	if folder == "" {
@@ -415,7 +419,7 @@ func (s *AppService) ScanFolder(folder string) ([]PDFItem, error) {
 	return s.ListPDFs()
 }
 
-// AddPDFPaths 将指定路径的 PDF 或图片加入播放列表。
+// AddPDFPaths 将指定路径的受支持文件加入播放列表。
 func (s *AppService) AddPDFPaths(paths []string) ([]PDFItem, error) {
 	if err := s.addPDFPaths(paths); err != nil {
 		return nil, err
@@ -467,7 +471,7 @@ func (s *AppService) UpdatePDFSettings(id string, enabled bool, pageDuration int
 		return errors.New(s.localized("每页停留时间必须在 1 到 3600 秒之间", "The page duration must be between 1 and 3600 seconds"))
 	}
 	if totalDuration < 1 || totalDuration > 86400 {
-		return errors.New(s.localized("整个 PDF 播放时长必须在 1 到 86400 秒之间", "The total PDF duration must be between 1 and 86400 seconds"))
+		return errors.New(s.localized("整份文档播放时长必须在 1 到 86400 秒之间", "The total document duration must be between 1 and 86400 seconds"))
 	}
 	if timingMode != "page" && timingMode != "document" {
 		return errors.New(s.localized("不支持的计时模式", "Unsupported timing mode"))
@@ -559,18 +563,40 @@ func (s *AppService) MovePDF(id string, direction int) error {
 	return tx.Commit()
 }
 
-// GetPDFData 返回 PDF 的原始字节；Wails 会将 []byte 映射为 Base64 字符串。
+// GetPDFData returns the original media bytes. Wails encodes []byte as Base64.
 func (s *AppService) GetPDFData(id string) ([]byte, error) {
 	var path string
 	if err := s.db.QueryRow(`SELECT path FROM pdf_items WHERE id=?`, id).Scan(&path); err != nil {
 		return nil, err
 	}
-	data, err := os.ReadFile(path)
+	data, err := s.readMediaFile(path)
 	if err != nil {
 		return nil, fmt.Errorf(s.localized("读取文件失败: %w", "Could not read the file: %w"), err)
 	}
 	if len(data) == 0 {
 		return nil, errors.New(s.localized("文件内容为空", "The file is empty"))
+	}
+	return data, nil
+}
+
+// Bound TXT reads because decoding and pagination run inside the WebView.
+const maxTextFileBytes = 2 << 20
+
+func (s *AppService) readMediaFile(path string) ([]byte, error) {
+	if mediaTypeForPath(path) != "text" {
+		return os.ReadFile(path)
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, maxTextFileBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxTextFileBytes {
+		return nil, errors.New(s.localized("TXT 文件不能超过 2 MiB", "TXT files must not exceed 2 MiB"))
 	}
 	return data, nil
 }

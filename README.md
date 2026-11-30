@@ -2,7 +2,7 @@
 
 # PDFLoopPlayer
 
-PDFLoopPlayer is a lightweight Windows desktop app for managing and presenting local PDFs and common image files. Build a playlist, configure automatic playback, rotate pages, and present full-screen on your main display or another connected screen. Your source files stay where they are; the app stores only local paths and playback settings.
+PDFLoopPlayer is a lightweight Windows desktop app for managing and presenting local PDFs, TXT files, and common image files. Build a playlist, configure automatic playback, rotate pages, and present full-screen on your main display or another connected screen. Your source files stay where they are; the app stores only local paths and playback settings.
 
 [Author: userfhy](https://github.com/userfhy) · [GitHub repository](https://github.com/userfhy/PDFLoopPlayer) · [MIT License](LICENSE)
 
@@ -11,10 +11,11 @@ PDFLoopPlayer is a lightweight Windows desktop app for managing and presenting l
 ### Playlist and previews
 
 - Add multiple files with the native Windows picker, or drag files from File Explorer into the main window.
-- Supported formats: PDF, PNG, JPG/JPEG, WebP, BMP, GIF, SVG, and AVIF.
+- Supported formats: PDF, TXT, PNG, JPG/JPEG, WebP, BMP, GIF, SVG, and AVIF.
 - Scan the top level of a selected folder for supported media files (subfolders are not scanned).
 - Enable or disable playlist items, drag to reorder, and remove entries without deleting the original files.
-- Preview PDFs and images. Navigate PDF pages and rotate either kind of media.
+- Preview PDFs, TXT files, and images. Navigate PDF and TXT pages and rotate any supported file.
+- TXT files (up to 2 MiB) are paginated locally at a fixed page size, so resizing or switching displays does not change page numbers. UTF-8, UTF-16 with a BOM, and GB18030 (including GBK) are supported.
 - Save a rotation setting for each playlist item.
 
 ### Full-screen playback
@@ -23,7 +24,7 @@ PDFLoopPlayer is a lightweight Windows desktop app for managing and presenting l
 - Choose a display mode: fit, fill (may crop), stretch to fill (may distort), fit width, or fit height. The last global selection is restored the next time you start playback. Each playlist entry can override it in the Display mode column; previews use the same mode.
 - The playlist shows completed plays per file. A play counts when the final page or image finishes its timer; skipping past it or exiting early does not count.
 - The main window shows the current file, page, and countdown. When playback stops before finishing, the last position is saved in SQLite. After reopening the app, use **Resume from last position** to continue on the selected display with the remaining time. The regular playback buttons still start from the beginning.
-- Configure automatic playback by setting a duration per page or a total duration for each PDF.
+- Configure automatic playback by setting a duration per page or a total duration for each PDF or TXT file.
 - Rotate pages during playback. Move the mouse to reveal the playback controls.
 - Keyboard shortcuts: `Left` / `PageUp` for previous page, `Right` / `PageDown` for next page, `Space` to pause or resume, `R` to rotate clockwise, and `Esc` to close the playback window.
 
@@ -42,7 +43,7 @@ PDFLoopPlayer is a lightweight Windows desktop app for managing and presenting l
 - Use the language selector at the top of the main window to switch between Simplified Chinese and English. Simplified Chinese is the default, and your choice is saved across restarts.
 - Light theme is enabled by default; the selected theme is saved in the local SQLite settings database and shared with the playback window.
 - Playlist entries and playback settings are stored in a local SQLite database.
-- PDFs and images are read from their original local paths. They are not uploaded or copied into the app database.
+- Media files are read from their original local paths. They are not uploaded or copied into the app database.
 
 ## Requirements
 
@@ -143,7 +144,7 @@ The theme preference is stored in the local SQLite settings database alongside t
 ## Usage notes and limitations
 
 - Folder scans cover only the selected folder's top level; subfolders are not searched.
-- The same file path is not added to the playlist more than once. Drag-and-drop accepts only the supported PDF and image formats.
+- The same file path is not added to the playlist more than once. Drag-and-drop accepts only the supported file formats.
 - Secondary-display playback depends on Windows detecting the displays correctly. Refresh the display list after connecting or disconnecting a monitor.
 - Windows may place the tray icon in the taskbar's hidden-icons area.
 - Use **Quit PDFLoopPlayer** in the tray menu to exit the app; closing the main window only hides it.

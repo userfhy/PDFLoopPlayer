@@ -10,7 +10,7 @@ import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wails
 import * as $models from "./models.js";
 
 /**
- * AddPDFPaths 将指定路径的 PDF 或图片加入播放列表。
+ * AddPDFPaths 将指定路径的受支持文件加入播放列表。
  */
 export function AddPDFPaths(paths: string[] | null): $CancellablePromise<$models.PDFItem[] | null> {
     return $Call.ByID(1353971475, paths);
@@ -42,7 +42,7 @@ export function GetLanguage(): $CancellablePromise<string> {
 }
 
 /**
- * GetPDFData 返回 PDF 的原始字节；Wails 会将 []byte 映射为 Base64 字符串。
+ * GetPDFData returns the original media bytes. Wails encodes []byte as Base64.
  */
 export function GetPDFData(id: string): $CancellablePromise<string | null> {
     return $Call.ByID(3645411300, id);
@@ -106,14 +106,14 @@ export function OpenPlaybackWindow(screenID: string): $CancellablePromise<void> 
 }
 
 /**
- * PickFolder 选择一个目录，将目录第一层中的 PDF 与图片加入播放列表。
+ * PickFolder 选择一个目录，将目录第一层中的受支持文件加入播放列表。
  */
 export function PickFolder(): $CancellablePromise<$models.PDFItem[] | null> {
     return $Call.ByID(2883222367);
 }
 
 /**
- * PickPDFs 使用 Windows 原生文件选择框添加一个或多个 PDF 或常见图片文件。
+ * PickPDFs 使用 Windows 原生文件选择框添加一个或多个受支持的文件。
  */
 export function PickPDFs(): $CancellablePromise<$models.PDFItem[] | null> {
     return $Call.ByID(3736028424);
@@ -134,7 +134,7 @@ export function ResumePlaybackWindow(screenID: string): $CancellablePromise<void
 }
 
 /**
- * ScanFolder 扫描目录第一层的 PDF 与常见图片；不会递归扫描子目录。
+ * ScanFolder 扫描目录第一层的受支持文件；不会递归扫描子目录。
  */
 export function ScanFolder(folder: string): $CancellablePromise<$models.PDFItem[] | null> {
     return $Call.ByID(1425450507, folder);

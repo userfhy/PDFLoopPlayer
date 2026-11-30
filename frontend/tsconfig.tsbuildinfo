@@ -1,1 +1,1 @@
-{"root":["./src/env.d.ts","./src/i18n.ts","./src/main.ts","./src/media.ts","./src/messages.ts","./src/types.ts","./src/app.vue","./src/playback.vue"],"version":"6.0.3"}
+{"root":["./src/env.d.ts","./src/i18n.ts","./src/main.ts","./src/media.ts","./src/messages.ts","./src/pagedmedia.ts","./src/textdocument.ts","./src/types.ts","./src/app.vue","./src/playback.vue"],"version":"6.0.3"}

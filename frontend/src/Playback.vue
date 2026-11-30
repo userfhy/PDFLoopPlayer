@@ -1,9 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
-import * as pdfjsLib from 'pdfjs-dist'
 import { Events } from '@wailsio/runtime'
 import { PlaybackFileFitModeChanged } from '../bindings/events'
-import workerSrc from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
 import type { PDFItem, PlaybackBookmark } from '../bindings/github.com/userfhy/PDFLoopPlayer/models'
 import {
   ClosePlaybackWindow,
@@ -21,7 +19,6 @@ import {
   base64ToBytes,
   base64ToObjectUrl,
   computeImageStyle,
-  computeMediaLayout,
   fitModeOptions,
   isFitMode,
   mimeTypeForFilename,
@@ -31,7 +28,8 @@ import {
 } from './media'
 import { language, t } from './i18n'
 
-pdfjsLib.GlobalWorkerOptions.workerSrc = workerSrc
+import { loadPagedDocument, renderPagedPage, showPageFrame, type PagedDocument, type PagedDocumentTask } from './pagedMedia'
+
 
 type PlayMode = 'sequential' | 'random'
 type RepeatMode = 'loop' | 'once'
@@ -56,11 +54,11 @@ const repeatMode = ref<RepeatMode>('loop')
 const itemIndex = ref(0)
 const pageNumber = ref(1)
 const totalPages = ref(0)
-const pdfDocument = shallowRef<pdfjsLib.PDFDocumentProxy | null>(null)
-let pdfLoadingTask: pdfjsLib.PDFDocumentLoadingTask | null = null
+const pagedDocument = shallowRef<PagedDocument | null>(null)
+let pagedLoadingTask: PagedDocumentTask | null = null
 const canvas = ref<HTMLCanvasElement | null>(null)
 const imageUrl = ref('')
-const displayedMediaType = ref<'pdf' | 'image'>('pdf')
+const displayedMediaType = ref<'page' | 'image'>('page')
 const imageNatural = ref<{ width: number; height: number } | null>(null)
 const currentRotation = ref(0)
 const globalFitMode = ref<FitMode>('fit')
@@ -214,48 +212,23 @@ function scheduleNext(savedRemaining?: number) {
 
 async function renderPage() {
   if (isCurrentImage.value) return false
-  const pdf = pdfDocument.value
+  const source = pagedDocument.value
   const target = canvas.value
   const targetPageNumber = pageNumber.value
-  if (!pdf || !target || disposed) return false
+  if (!source || !target || disposed) return false
 
   const renderId = ++renderSequence
-  const page = await pdf.getPage(targetPageNumber)
-  if (renderId !== renderSequence || pdf !== pdfDocument.value || targetPageNumber !== pageNumber.value) return false
-
-  const rotation = (page.rotate + currentRotation.value) % 360
-  const base = page.getViewport({ scale: 1, rotation })
   const viewportWidth = window.innerWidth
   const viewportHeight = window.innerHeight
   const toolbarShown = !isRemoteMode && controlsVisible.value
   const safeHeight = toolbarShown ? Math.max(1, viewportHeight - 92) : viewportHeight
-  const layout = computeMediaLayout(base.width, base.height, fitMode.value, viewportWidth, viewportHeight, safeHeight, 32)
-  const viewport = page.getViewport({ scale: layout.scale, rotation })
-  const dpr = Math.min(window.devicePixelRatio || 1, 2)
-  const buffer = document.createElement('canvas')
-  buffer.width = Math.max(1, Math.floor(viewport.width * dpr))
-  buffer.height = Math.max(1, Math.floor(viewport.height * dpr))
-  const context = buffer.getContext('2d')
-  if (!context) return false
+  const frame = await renderPagedPage(source, targetPageNumber, currentRotation.value, fitMode.value, viewportWidth, viewportHeight, safeHeight)
 
-  await page.render({
-    canvas: buffer,
-    canvasContext: context,
-    viewport,
-    transform: dpr === 1 ? undefined : [dpr, 0, 0, dpr, 0, 0]
-  }).promise
-
-  // Keep the last complete frame visible while PDF.js renders the next page.
-  if (renderId !== renderSequence || pdf !== pdfDocument.value || targetPageNumber !== pageNumber.value || target !== canvas.value) return false
-  const targetContext = target.getContext('2d')
-  if (!targetContext) return false
-  target.width = buffer.width
-  target.height = buffer.height
-  target.style.width = `${Math.floor(layout.width)}px`
-  target.style.height = `${Math.floor(layout.height)}px`
-  targetContext.drawImage(buffer, 0, 0)
+  // Keep the last complete frame visible while the next page renders.
+  if (renderId !== renderSequence || source !== pagedDocument.value || targetPageNumber !== pageNumber.value || target !== canvas.value) return false
+  if (!showPageFrame(target, frame)) return false
   if (targetPageNumber === playedThroughPage + 1) playedThroughPage = targetPageNumber
-  displayedMediaType.value = 'pdf'
+  displayedMediaType.value = 'page'
   revokeImageUrl()
   hasVisibleFrame.value = true
   return true
@@ -284,9 +257,9 @@ async function tryLoadItemAt(index: number, initialPage: 'first' | 'last', bookm
   renderSequence++
   playbackError.value = null
   try {
-    await pdfLoadingTask?.destroy()
-    pdfLoadingTask = null
-    pdfDocument.value = null
+    await pagedLoadingTask?.destroy()
+    pagedLoadingTask = null
+    pagedDocument.value = null
 
     const base64 = await GetPDFData(item.id)
     if (!base64) throw new Error(t('emptyFile'))
@@ -330,19 +303,22 @@ async function tryLoadItemAt(index: number, initialPage: 'first' | 'last', bookm
       return true
     }
 
-    const bytes = base64ToBytes(base64)
-    pdfLoadingTask = pdfjsLib.getDocument({ data: bytes })
-    const pdf = await pdfLoadingTask.promise
     if (disposed) return false
+    pagedLoadingTask = loadPagedDocument(base64ToBytes(base64), item.mediaType)
+    const source = await pagedLoadingTask.promise
+    if (disposed) return false
+    const savedPage = bookmark?.mediaType === item.mediaType ? bookmark : undefined
+    if (source.kind === 'text' && savedPage && savedPage.pageNumber > source.numPages) {
+      throw new Error(t('textResumePageMissing'))
+    }
     itemIndex.value = index
-    pdfDocument.value = pdf
-    totalPages.value = pdf.numPages
-    const savedPDF = bookmark?.mediaType === 'pdf' ? bookmark : undefined
-    const samePageCount = savedPDF?.totalPages === pdf.numPages
-    pageNumber.value = savedPDF
-      ? Math.min(pdf.numPages, Math.max(1, savedPDF.pageNumber))
-      : initialPage === 'last' ? pdf.numPages : 1
-    if (samePageCount && savedPDF) playedThroughPage = savedPDF.playedThroughPage
+    pagedDocument.value = source
+    totalPages.value = source.numPages
+    const samePageCount = savedPage?.totalPages === source.numPages
+    pageNumber.value = savedPage
+      ? Math.min(source.numPages, Math.max(1, savedPage.pageNumber))
+      : initialPage === 'last' ? source.numPages : 1
+    if (samePageCount && savedPage) playedThroughPage = savedPage.playedThroughPage
     currentRotation.value = rotations.get(item.id) ?? item.rotation
     await nextTick()
     if (!(await renderPage())) throw new Error(t('pageRenderFailed'))
@@ -350,7 +326,7 @@ async function tryLoadItemAt(index: number, initialPage: 'first' | 'last', bookm
     lastLoadedId = item.id
     frameReady = true
     loading.value = false
-    scheduleNext(samePageCount ? savedPDF?.remainingMs : undefined)
+    scheduleNext(samePageCount ? savedPage?.remainingMs : undefined)
     return true
   } catch (error) {
     if (disposed) return false
@@ -418,7 +394,7 @@ async function loadBackward(startIndex: number): Promise<boolean> {
   return false
 }
 
-async function turnPDFPage(page: number) {
+async function turnPage(page: number) {
   const previousPage = pageNumber.value
   pageNumber.value = page
   try {
@@ -448,7 +424,7 @@ async function nextPage(automatic = false) {
   loading.value = true
   frameReady = false
   if (pageNumber.value < totalPages.value) {
-    await turnPDFPage(pageNumber.value + 1)
+    await turnPage(pageNumber.value + 1)
     return
   }
   // Retire an elapsed visit; only count it if every page was displayed.
@@ -471,7 +447,7 @@ async function previousPage() {
   loading.value = true
   frameReady = false
   if (pageNumber.value > 1) {
-    await turnPDFPage(pageNumber.value - 1)
+    await turnPage(pageNumber.value - 1)
     return
   }
   const previousIndex = itemIndex.value > 0 ? itemIndex.value - 1 : playlist.value.length - 1
@@ -682,8 +658,8 @@ onBeforeUnmount(() => {
   clearSchedule()
   if (controlsTimer) clearTimeout(controlsTimer)
   revokeImageUrl()
-  void pdfLoadingTask?.destroy()
-  pdfLoadingTask = null
+  void pagedLoadingTask?.destroy()
+  pagedLoadingTask = null
 })
 </script>
 
@@ -704,7 +680,7 @@ onBeforeUnmount(() => {
         class="playback-image"
         :style="imageStyle"
       />
-      <canvas v-show="displayedMediaType === 'pdf'" ref="canvas" class="playback-canvas"></canvas>
+      <canvas v-show="displayedMediaType === 'page'" ref="canvas" class="playback-canvas"></canvas>
       <div v-if="loading && !hasVisibleFrame" class="playback-loading">{{ t('loadingPlayback') }}</div>
       <div v-if="errorMessage" class="playback-error">{{ errorMessage }}</div>
     </div>

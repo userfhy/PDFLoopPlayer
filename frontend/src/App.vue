@@ -1,9 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
-import * as pdfjsLib from 'pdfjs-dist'
 import { Browser, Events } from '@wailsio/runtime'
 import { PlaybackCountChanged, PlaybackFileFitModeChanged } from '../bindings/events'
-import workerSrc from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
 import type { PDFItem, PlaybackBookmark, PlaybackState } from '../bindings/github.com/userfhy/PDFLoopPlayer/models'
 import {
   DeletePDF,
@@ -30,7 +28,6 @@ import {
   base64ToBytes,
   base64ToObjectUrl,
   computeImageStyle,
-  computeMediaLayout,
   fitModeOptions,
   getExtensionBadge,
   isFitMode,
@@ -41,7 +38,8 @@ import {
 import { changeLanguage, isLanguage, language, t } from './i18n'
 import type { MessageKey } from './messages'
 
-pdfjsLib.GlobalWorkerOptions.workerSrc = workerSrc
+import { loadPagedDocument, renderPagedPage, showPageFrame, type PagedDocument, type PagedDocumentTask } from './pagedMedia'
+
 const appVersion = __APP_VERSION__
 
 const items = ref<PDFItem[]>([])
@@ -63,10 +61,10 @@ let previewSequence = 0
 let previewRedrawPending = false
 const previewLoading = ref(false)
 const previewRotation = ref(0)
-const previewPDF = shallowRef<pdfjsLib.PDFDocumentProxy | null>(null)
+const previewDocument = shallowRef<PagedDocument | null>(null)
 const previewImageUrl = ref('')
 const previewImageNatural = ref<{ width: number; height: number } | null>(null)
-let previewLoadingTask: pdfjsLib.PDFDocumentLoadingTask | null = null
+let previewLoadingTask: PagedDocumentTask | null = null
 const pendingDeleteItem = ref<PDFItem | null>(null)
 const filterText = ref('')
 const screens = ref<{ id: string; name: string; isPrimary: boolean }[]>([])
@@ -547,7 +545,7 @@ async function openPreview(item: PDFItem) {
 
   previewItem.value = item
   previewRotation.value = item.rotation
-  previewPDF.value = null
+  previewDocument.value = null
   previewPage.value = 1
   previewTotalPages.value = item.mediaType === 'image' ? 1 : 0
   previewLoading.value = true
@@ -583,65 +581,47 @@ async function openPreview(item: PDFItem) {
       return
     }
 
-    const bytes = base64ToBytes(base64)
-    previewLoadingTask = pdfjsLib.getDocument({ data: bytes })
-    const pdf = await previewLoadingTask.promise
+    previewLoadingTask = loadPagedDocument(base64ToBytes(base64), item.mediaType)
+    const source = await previewLoadingTask.promise
     if (sequence !== previewSequence) return
-    previewPDF.value = pdf
-    previewTotalPages.value = pdf.numPages
+    previewDocument.value = source
+    previewTotalPages.value = source.numPages
     await nextTick()
-    await renderPreviewPage(pdf, 1)
+    await renderPreviewPage(source, 1)
   } catch (error) {
     if (sequence !== previewSequence) return
     showError(error)
-    revokePreviewImage()
-    previewItem.value = null
+    closePreview()
   } finally {
     if (sequence === previewSequence) previewLoading.value = false
   }
 }
 
-async function renderPreviewPage(pdf: pdfjsLib.PDFDocumentProxy, pageNumber: number) {
-  const page = await pdf.getPage(pageNumber)
+async function renderPreviewPage(source: PagedDocument, pageNumber: number) {
   const canvas = previewCanvas.value
   const stage = previewContent.value
-  if (!canvas || !stage || pdf !== previewPDF.value) return
-  const context = canvas.getContext('2d')
-  if (!context) return
-
-  const rotation = page.rotate + previewRotation.value
-  const base = page.getViewport({ scale: 1, rotation })
+  if (!canvas || !stage || source !== previewDocument.value) return
   const width = Math.max(1, stage.clientWidth)
   const height = Math.max(1, stage.clientHeight)
-  const layout = computeMediaLayout(base.width, base.height, previewFitMode.value, width, height, height, 32)
-  const viewport = page.getViewport({ scale: layout.scale, rotation })
-  const dpr = Math.min(window.devicePixelRatio || 1, 2)
-
-  canvas.width = Math.max(1, Math.floor(viewport.width * dpr))
-  canvas.height = Math.max(1, Math.floor(viewport.height * dpr))
-  canvas.style.width = `${Math.max(1, Math.floor(layout.width))}px`
-  canvas.style.height = `${Math.max(1, Math.floor(layout.height))}px`
-  await page.render({
-    canvas,
-    canvasContext: context,
-    viewport,
-    transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : undefined
-  }).promise
+  const frame = await renderPagedPage(source, pageNumber, previewRotation.value, previewFitMode.value, width, height, height)
+  if (source === previewDocument.value && canvas === previewCanvas.value && !showPageFrame(canvas, frame)) {
+    throw new Error(t('pageRenderFailed'))
+  }
 }
 
 async function changePreviewPage(delta: number) {
-  const pdf = previewPDF.value
-  if (!pdf || previewLoading.value) return
+  const source = previewDocument.value
+  if (!source || previewLoading.value) return
   const next = Math.max(1, Math.min(previewTotalPages.value, previewPage.value + delta))
   if (next === previewPage.value) return
   previewLoading.value = true
   try {
-    await renderPreviewPage(pdf, next)
-    if (pdf === previewPDF.value) previewPage.value = next
+    await renderPreviewPage(source, next)
+    if (source === previewDocument.value) previewPage.value = next
   } catch (error) {
-    if (pdf === previewPDF.value) showError(error)
+    if (source === previewDocument.value) showError(error)
   } finally {
-    if (pdf === previewPDF.value) previewLoading.value = false
+    if (source === previewDocument.value) previewLoading.value = false
   }
 }
 
@@ -652,19 +632,19 @@ async function rotatePreview(direction: number) {
 }
 
 async function redrawPreview() {
-  const pdf = previewPDF.value
-  if (!pdf) return
+  const source = previewDocument.value
+  if (!source) return
   if (previewLoading.value) {
     previewRedrawPending = true
     return
   }
   previewLoading.value = true
   try {
-    await renderPreviewPage(pdf, previewPage.value)
+    await renderPreviewPage(source, previewPage.value)
   } catch (error) {
-    if (pdf === previewPDF.value) showError(error)
+    if (source === previewDocument.value) showError(error)
   } finally {
-    if (pdf === previewPDF.value) previewLoading.value = false
+    if (source === previewDocument.value) previewLoading.value = false
   }
 }
 
@@ -694,7 +674,7 @@ function closePreview() {
   previewLoading.value = false
   void previewLoadingTask?.destroy()
   previewLoadingTask = null
-  previewPDF.value = null
+  previewDocument.value = null
   revokePreviewImage()
   previewItem.value = null
 }
@@ -1076,7 +1056,7 @@ onBeforeUnmount(() => {
         </div>
 
         <div v-else-if="filteredItems.length === 0" class="empty-state">
-          <div class="empty-badge">PDF / IMG</div>
+          <div class="empty-badge">PDF / TXT / IMG</div>
           <strong>{{ items.length ? t('noMatches') : t('emptyPlaylist') }}</strong>
           <span>{{ items.length ? t('searchHint') : t('emptyHint') }}</span>
           <div class="empty-actions">
@@ -1380,7 +1360,7 @@ onBeforeUnmount(() => {
         <header class="preview-header">
           <div class="preview-title">
             <strong>{{ previewItem.name }}</strong>
-            <span>{{ previewItem.mediaType === 'image' ? t('imagePreview') : t('pdfPreview') }}</span>
+            <span>{{ previewItem.mediaType === 'image' ? t('imagePreview') : previewItem.mediaType === 'text' ? t('textPreview') : t('pdfPreview') }}</span>
           </div>
           <button class="icon-btn" :aria-label="t('closePreview')" :title="t('close') + ' (Esc)'" @click="closePreview">
             <svg viewBox="0 0 24 24" aria-hidden="true">
