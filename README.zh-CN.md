@@ -194,15 +194,15 @@ Get-Command makensis -CommandType Application
 wails3 package GOOS=windows
 ```
 
-默认使用 NSIS，安装包采用 LZMA 固实压缩以减小体积（32 MB 字典）。任务会构建应用、生成 WebView2 安装引导程序，再编译安装包。默认按“所有用户”安装，安装时可能需要管理员权限。安装包输出到 `bin/`，本地构建文件名形如 `pdfloopplayer-amd64-installer.exe`；手动触发 GitHub Actions Release 后，发布文件名包含程序版本号，例如 `pdfloopplayer-0.0.1-amd64-installer.exe`。
+默认使用 NSIS，安装包采用 LZMA 固实压缩以减小体积（32 MB 字典）。任务会构建应用、生成 WebView2 安装引导程序，再编译安装包。默认按“当前用户”安装，与 GitHub Actions 的发布包一致，一般不需要管理员权限。安装包输出到 `bin/`，本地构建文件名形如 `pdfloopplayer-amd64-installer.exe`；手动触发 GitHub Actions Release 后，发布文件名包含程序版本号，例如 `pdfloopplayer-0.0.1-amd64-installer.exe`。
 
-如需免管理员权限、仅安装到当前用户目录：
+如需升级旧的“所有用户”安装，可显式构建管理员安装包：
 
 ```powershell
-wails3 task windows:package INSTALL_SCOPE=user
+wails3 task windows:package INSTALL_SCOPE=machine
 ```
 
-该模式安装到 `%LOCALAPPDATA%\Programs\PDFLoopPlayer`。安装程序会创建开始菜单和桌面快捷方式；卸载程序可通过 Windows“已安装的应用”移除。若系统缺少 WebView2 Runtime，安装引导会处理运行时安装。
+首次按当前用户安装时，默认目录是 `%LOCALAPPDATA%\Programs\PDFLoopPlayer`。升级前请先从托盘退出程序；同一安装范围的新版会沿用原目录（包括自定义目录），更新 Windows“已安装的应用”中的同一条记录。如果旧版用了不同的安装范围，请使用同范围的安装包升级，或先在“已安装的应用”中卸载旧版。播放列表和设置数据库保留在 `%APPDATA%\PDFLoopPlayer`。若系统缺少 WebView2 Runtime，安装引导会处理运行时安装。
 
 ### 修改 NSIS 安装器
 

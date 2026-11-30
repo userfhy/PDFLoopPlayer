@@ -30,14 +30,32 @@ SetCompressorDictSize 32
 ## !define INFO_COPYRIGHT      "(c) Now, My Company" # Default "© 2026, My Company"
 ###
 ## !define PRODUCT_EXECUTABLE  "Application.exe"      # Default "${INFO_PROJECTNAME}.exe"
-## !define UNINST_KEY_NAME     "UninstKeyInRegistry"  # Default "${INFO_COMPANYNAME}${INFO_PRODUCTNAME}"
 ####
 ## !define REQUEST_EXECUTION_LEVEL "admin"            # Default "admin"  see also https://nsis.sourceforge.io/Docs/Chapter4.html
-## !define WAILS_INSTALL_SCOPE     "user"             # Default "machine" - set to "user" for per-user install ($LOCALAPPDATA) without UAC prompt
+## Pass -DWAILS_INSTALL_SCOPE=machine for an all-users installer.
 ####
 ## Include the wails tools
 ####
+# Keep the same identity as existing releases, independent of the version.
+!ifndef UNINST_KEY_NAME
+    !define UNINST_KEY_NAME "userfhyPDFLoopPlayer"
+!endif
+!ifndef WAILS_INSTALL_SCOPE
+    !define WAILS_INSTALL_SCOPE "user"
+!endif
 !include "wails_tools.nsh"
+
+!if "${WAILS_INSTALL_SCOPE}" == "user"
+    !define INSTALL_REG_ROOT HKCU
+    !define OTHER_INSTALL_REG_ROOT HKLM
+    !define OTHER_INSTALL_SCOPE "all users"
+!else
+    !define INSTALL_REG_ROOT HKLM
+    !define OTHER_INSTALL_REG_ROOT HKCU
+    !define OTHER_INSTALL_SCOPE "the current user"
+!endif
+
+Var PreviousInstallDir
 
 # The version information for this two must consist of 4 parts
 VIProductVersion "${INFO_PRODUCTVERSION}.0"
@@ -63,7 +81,8 @@ ManifestDPIAware true
 
 !insertmacro MUI_PAGE_WELCOME # Welcome to the installer page.
 # !insertmacro MUI_PAGE_LICENSE "resources\eula.txt" # Adds a EULA page to the installer
-!insertmacro MUI_PAGE_DIRECTORY # In which folder install page.
+!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipDirectoryOnUpgrade
+!insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES # Installing page.
 !insertmacro MUI_PAGE_FINISH # Finished installation page.
 
@@ -76,7 +95,10 @@ ManifestDPIAware true
 #!finalize 'signtool --file "%1"'
 
 Name "${INFO_PRODUCTNAME}"
-OutFile "..\..\..\bin\${INFO_PROJECTNAME}-${ARCH}-installer.exe" # Name of the installer's file.
+!ifndef INSTALLER_OUTPUT
+    !define INSTALLER_OUTPUT "..\..\..\bin\${INFO_PROJECTNAME}-${ARCH}-installer.exe"
+!endif
+OutFile "${INSTALLER_OUTPUT}"
 !if "${WAILS_INSTALL_SCOPE}" == "user"
     InstallDir "$LOCALAPPDATA\Programs\${INFO_PRODUCTNAME}"
 !else
@@ -84,8 +106,41 @@ OutFile "..\..\..\bin\${INFO_PROJECTNAME}-${ARCH}-installer.exe" # Name of the i
 !endif
 ShowInstDetails show # This will always show the installation details.
 
+; Older packages recorded the executable path in DisplayIcon, but had no InstallLocation.
+!macro FindInstalledDirectory ROOT RESULT
+    ReadRegStr ${RESULT} ${ROOT} "${UNINST_KEY}" "InstallLocation"
+    ${If} ${RESULT} == ""
+        ReadRegStr ${RESULT} ${ROOT} "${UNINST_KEY}" "DisplayIcon"
+        ${GetParent} "${RESULT}" ${RESULT}
+    ${EndIf}
+    ${If} ${RESULT} != ""
+        ${IfNot} ${FileExists} "${RESULT}\${PRODUCT_EXECUTABLE}"
+        ${AndIfNot} ${FileExists} "${RESULT}\uninstall.exe"
+            StrCpy ${RESULT} ""
+        ${EndIf}
+    ${EndIf}
+!macroend
+
 Function .onInit
-   !insertmacro wails.checkArchitecture
+    !insertmacro wails.checkArchitecture
+    SetRegView 64
+    !insertmacro FindInstalledDirectory ${OTHER_INSTALL_REG_ROOT} $0
+    ${If} $0 != ""
+        MessageBox MB_OK|MB_ICONEXCLAMATION "PDFLoopPlayer is already installed for ${OTHER_INSTALL_SCOPE} at:$\r$\n$0$\r$\nUse an installer for the same scope, or uninstall that copy in Windows Settings first." /SD IDOK
+        SetErrorLevel 1
+        Abort
+    ${EndIf}
+
+    !insertmacro FindInstalledDirectory ${INSTALL_REG_ROOT} $PreviousInstallDir
+    ${If} $PreviousInstallDir != ""
+        StrCpy $INSTDIR $PreviousInstallDir
+    ${EndIf}
+FunctionEnd
+
+Function SkipDirectoryOnUpgrade
+    ${If} $PreviousInstallDir != ""
+        Abort
+    ${EndIf}
 FunctionEnd
 
 Section
@@ -93,9 +148,19 @@ Section
 
     !insertmacro wails.webview2runtime
 
-    SetOutPath $INSTDIR
-    
+    ; Enforce the registered path even for silent upgrades.
+    ${If} $PreviousInstallDir != ""
+        StrCpy $INSTDIR $PreviousInstallDir
+    ${EndIf}
+    ClearErrors
+    SetOutPath "$INSTDIR"
+    SetOverwrite on
     !insertmacro wails.files
+    ${If} ${Errors}
+        MessageBox MB_OK|MB_ICONSTOP "Could not replace the program files. Quit PDFLoopPlayer from the system tray and try again." /SD IDOK
+        SetErrorLevel 1
+        Abort
+    ${EndIf}
 
     CreateShortcut "$SMPROGRAMS\${INFO_PRODUCTNAME}.lnk" "$INSTDIR\${PRODUCT_EXECUTABLE}"
     CreateShortCut "$DESKTOP\${INFO_PRODUCTNAME}.lnk" "$INSTDIR\${PRODUCT_EXECUTABLE}"
@@ -104,14 +169,20 @@ Section
     !insertmacro wails.associateCustomProtocols
     
     !insertmacro wails.writeUninstaller
+    WriteRegStr ${INSTALL_REG_ROOT} "${UNINST_KEY}" "InstallLocation" "$INSTDIR"
 SectionEnd
 
-Section "uninstall" 
+Section "uninstall"
     !insertmacro wails.setShellContext
 
-    RMDir /r "$AppData\${PRODUCT_EXECUTABLE}" # Remove the WebView2 DataPath
-
-    RMDir /r $INSTDIR
+    ; Do not remove any user data or unrelated files in a custom directory.
+    ClearErrors
+    Delete "$INSTDIR\${PRODUCT_EXECUTABLE}"
+    ${If} ${Errors}
+        MessageBox MB_OK|MB_ICONSTOP "Quit PDFLoopPlayer from the system tray before uninstalling." /SD IDOK
+        SetErrorLevel 1
+        Abort
+    ${EndIf}
 
     Delete "$SMPROGRAMS\${INFO_PRODUCTNAME}.lnk"
     Delete "$DESKTOP\${INFO_PRODUCTNAME}.lnk"
@@ -120,4 +191,5 @@ Section "uninstall"
     !insertmacro wails.unassociateCustomProtocols
 
     !insertmacro wails.deleteUninstaller
+    RMDir "$INSTDIR"
 SectionEnd

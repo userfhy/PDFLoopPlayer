@@ -187,15 +187,15 @@ From the repository root:
 wails3 package GOOS=windows
 ```
 
-The package task builds the app, generates the WebView2 bootstrapper, and compiles the NSIS installer. The installer uses solid LZMA compression with a 32 MB dictionary to reduce its size. The default scope is per-machine and may require administrator permission. The local output is written to `bin/` as `pdfloopplayer-amd64-installer.exe`.
+The package task builds the app, generates the WebView2 bootstrapper, and compiles the NSIS installer. The installer uses solid LZMA compression with a 32 MB dictionary to reduce its size. The default scope is per-user, matching the GitHub Actions release. The local output is written to `bin/` as `pdfloopplayer-amd64-installer.exe`.
 
-For a per-user installation that does not require administrator permission:
+To build an all-users installer, for example to upgrade an older per-machine installation:
 
 ```powershell
-wails3 task windows:package INSTALL_SCOPE=user
+wails3 task windows:package INSTALL_SCOPE=machine
 ```
 
-This installs to `%LOCALAPPDATA%\Programs\PDFLoopPlayer`. The installer creates Start Menu and desktop shortcuts. Uninstall the app through Windows **Installed apps**. If the WebView2 Runtime is missing, the bootstrapper handles its installation.
+A fresh per-user installation defaults to `%LOCALAPPDATA%\Programs\PDFLoopPlayer`. An upgrade in the same scope reuses the existing directory, including any custom location, and updates the same **Installed apps** entry. Quit PDFLoopPlayer from the tray before upgrading. If an older copy was installed in the other scope, use a matching installer or uninstall that copy in **Installed apps** first. The playlist and settings database stays in `%APPDATA%\PDFLoopPlayer`. If the WebView2 Runtime is missing, the bootstrapper handles its installation.
 
 The NSIS script is `build/windows/nsis/project.nsi`. Product metadata and build information are configured in `build/config.yml` and `build/windows/info.json`.
 
