@@ -185,3 +185,7 @@ export function UpdatePDFSettings(id: string, enabled: boolean, pageDuration: nu
 export function UpdatePlaybackSettings(playMode: string, repeatMode: string): $CancellablePromise<void> {
     return $Call.ByID(1010596483, playMode, repeatMode);
 }
+
+export function UpdatePlaybackTransition(transition: string, duration: number): $CancellablePromise<void> {
+    return $Call.ByID(3383180973, transition, duration);
+}

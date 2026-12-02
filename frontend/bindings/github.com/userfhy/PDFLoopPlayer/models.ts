@@ -46,6 +46,8 @@ export interface PlaybackSettings {
     "playMode": string;
     "repeatMode": string;
     "fitMode": string;
+    "transition": string;
+    "transitionDuration": number;
 }
 
 export interface PlaybackState {

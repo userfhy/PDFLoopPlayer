@@ -64,6 +64,10 @@ const displayedMediaType = ref<'page' | 'image'>('page')
 const imageNatural = ref<{ width: number; height: number } | null>(null)
 const currentRotation = ref(0)
 const globalFitMode = ref<FitMode>('fit')
+type TransitionEffect = 'none' | 'fade' | 'slide' | 'zoom'
+const transitionEffect = ref<TransitionEffect>('fade')
+const transitionDuration = ref(500)
+const transitionLayers = new Set<HTMLElement>()
 const pendingFileModes = ref(new Map<string, { mode: FitMode; token: symbol }>())
 let unsubscribeFileFitMode: (() => void) | undefined
 let fitModeChanged = false
@@ -212,7 +216,58 @@ function scheduleNext(savedRemaining?: number) {
   timer = setTimeout(() => void nextPage(true), remainingMs)
 }
 
-async function renderPage() {
+function transitionCurrentFrame() {
+  const stage = playbackStage.value
+  if (!stage || !hasVisibleFrame.value || transitionEffect.value === 'none' || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
+
+  for (const layer of transitionLayers) layer.remove()
+  transitionLayers.clear()
+
+  const current = displayedMediaType.value === 'image'
+    ? stage.querySelector<HTMLImageElement>('.playback-image')
+    : canvas.value
+  if (!current) return
+  const style = getComputedStyle(current)
+  const sourceWidth = current instanceof HTMLCanvasElement ? current.width : current.naturalWidth
+  const sourceHeight = current instanceof HTMLCanvasElement ? current.height : current.naturalHeight
+  if (!sourceWidth || !sourceHeight) return
+  const pixelRatio = Math.min(window.devicePixelRatio || 1, 2)
+  const scale = Math.min(1, stage.clientWidth * pixelRatio / sourceWidth, stage.clientHeight * pixelRatio / sourceHeight)
+  const snapshot = document.createElement('canvas')
+  snapshot.width = Math.max(1, Math.floor(sourceWidth * scale))
+  snapshot.height = Math.max(1, Math.floor(sourceHeight * scale))
+  const context = snapshot.getContext('2d')
+  if (!context) return
+  try {
+    context.drawImage(current, 0, 0, snapshot.width, snapshot.height)
+  } catch {
+    return
+  }
+  snapshot.style.width = style.width
+  snapshot.style.height = style.height
+  snapshot.style.transform = style.transform
+  snapshot.style.objectFit = style.objectFit
+  snapshot.style.gridArea = '1 / 1'
+
+  const layer = document.createElement('div')
+  layer.className = 'playback-transition-layer'
+  layer.append(snapshot)
+  stage.append(layer)
+  transitionLayers.add(layer)
+
+  const keyframes: Keyframe[] = transitionEffect.value === 'slide'
+    ? [{ transform: 'translateX(0)', opacity: 1 }, { transform: 'translateX(-18%)', opacity: 0 }]
+    : transitionEffect.value === 'zoom'
+      ? [{ transform: 'scale(1)', opacity: 1 }, { transform: 'scale(0.86)', opacity: 0 }]
+      : [{ opacity: 1 }, { opacity: 0 }]
+  const animation = layer.animate(keyframes, { duration: transitionDuration.value, easing: 'ease-in-out', fill: 'forwards' })
+  void animation.finished.catch(() => {}).finally(() => {
+    layer.remove()
+    transitionLayers.delete(layer)
+  })
+}
+
+async function renderPage(animate = false) {
   if (isCurrentImage.value) return false
   const source = pagedDocument.value
   const target = canvas.value
@@ -228,6 +283,7 @@ async function renderPage() {
 
   // Keep the last complete frame visible while the next page renders.
   if (renderId !== renderSequence || source !== pagedDocument.value || targetPageNumber !== pageNumber.value || target !== canvas.value) return false
+  if (animate) transitionCurrentFrame()
   if (!showPageFrame(target, frame)) return false
   if (targetPageNumber === playedThroughPage + 1) playedThroughPage = targetPageNumber
   displayedMediaType.value = 'page'
@@ -284,6 +340,7 @@ async function tryLoadItemAt(index: number, initialPage: 'first' | 'last', bookm
         })
         await withPlaybackTimeout(decoded, 30000, () => t('playbackLoadTimeout'))
         if (disposed) return false
+        if (hasLoadedAny) transitionCurrentFrame()
         const previousUrl = imageUrl.value
         imageNatural.value = { width: img.naturalWidth, height: img.naturalHeight }
         imageUrl.value = url
@@ -327,7 +384,7 @@ async function tryLoadItemAt(index: number, initialPage: 'first' | 'last', bookm
     if (samePageCount && savedPage) playedThroughPage = savedPage.playedThroughPage
     currentRotation.value = rotations.get(item.id) ?? item.rotation
     await nextTick()
-    if (!(await renderPage())) throw new Error(t('pageRenderFailed'))
+    if (!(await renderPage(hasLoadedAny))) throw new Error(t('pageRenderFailed'))
     hasLoadedAny = true
     lastLoadedId = item.id
     frameReady = true
@@ -405,7 +462,7 @@ async function turnPage(page: number) {
   const previousPage = pageNumber.value
   pageNumber.value = page
   try {
-    if (!(await renderPage())) throw new Error(t('pageRenderFailed'))
+    if (!(await renderPage(true))) throw new Error(t('pageRenderFailed'))
     frameReady = true
     playbackError.value = null
     loading.value = false
@@ -634,6 +691,8 @@ onMounted(async () => {
     playMode.value = settings?.playMode === 'random' ? 'random' : 'sequential'
     repeatMode.value = settings?.repeatMode === 'once' ? 'once' : 'loop'
     if (!fitModeChanged && isFitMode(settings?.fitMode)) globalFitMode.value = settings.fitMode
+    if (settings?.transition === 'none' || settings?.transition === 'fade' || settings?.transition === 'slide' || settings?.transition === 'zoom') transitionEffect.value = settings.transition
+    if ([300, 500, 800].includes(settings?.transitionDuration ?? 0)) transitionDuration.value = settings!.transitionDuration
     rawPlaylist.value = (items ?? []).filter(item => item.enabled)
     playlist.value = buildRoundQueue(rawPlaylist.value)
     if (resumeFromBookmark) {
@@ -675,6 +734,8 @@ onBeforeUnmount(() => {
   unsubscribeFileFitMode?.()
   unsubscribeTheme = null
   if (resizeTimer) clearTimeout(resizeTimer)
+  for (const layer of transitionLayers) layer.remove()
+  transitionLayers.clear()
   clearSchedule()
   if (controlsTimer) clearTimeout(controlsTimer)
   revokeImageUrl()
@@ -740,7 +801,7 @@ onBeforeUnmount(() => {
             </select>
           </label>
 
-          <button :title="t('previousMedia') + ' (← / PageUp)'" @click="previousPage">
+          <button :title="t('previousMedia') + ' (�?/ PageUp)'" @click="previousPage">
             <svg viewBox="0 0 24 24" aria-hidden="true">
               <path d="m15 18-6-6 6-6" />
             </svg>
@@ -758,7 +819,7 @@ onBeforeUnmount(() => {
             {{ paused ? t('resume') : t('pause') }}
           </button>
 
-          <button :title="t('nextMedia') + ' (→ / PageDown)'" @click="nextPage()">
+          <button :title="t('nextMedia') + ' (�?/ PageDown)'" @click="nextPage()">
             {{ t('next') }}
             <svg viewBox="0 0 24 24" aria-hidden="true">
               <path d="m9 18 6-6-6-6" />

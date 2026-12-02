@@ -22,6 +22,7 @@ import {
   SetFileFitMode,
   UpdatePDFSettings,
   UpdatePlaybackSettings,
+  UpdatePlaybackTransition,
   SetTheme
 } from '../bindings/github.com/userfhy/PDFLoopPlayer/appservice'
 import {
@@ -71,8 +72,11 @@ const screens = ref<ScreenOption[]>([])
 const selectedScreenId = ref('')
 type PlayMode = 'sequential' | 'random'
 type RepeatMode = 'loop' | 'once'
+type Transition = 'none' | 'fade' | 'slide' | 'zoom'
 const playMode = ref<PlayMode>('sequential')
 const repeatMode = ref<RepeatMode>('loop')
+const transition = ref<Transition>('fade')
+const transitionDuration = ref(500)
 let playbackSettingsSavePromise: Promise<void> | null = null
 const startingPlayback = ref(false)
 const bookmarkLoading = ref(false)
@@ -403,6 +407,8 @@ async function loadPlaybackSettings() {
       playMode.value = settings.playMode === 'random' ? 'random' : 'sequential'
       repeatMode.value = settings.repeatMode === 'once' ? 'once' : 'loop'
       if (isFitMode(settings.fitMode)) globalFitMode.value = settings.fitMode
+      if (['none', 'fade', 'slide', 'zoom'].includes(settings.transition)) transition.value = settings.transition as Transition
+      if ([300, 500, 800].includes(settings.transitionDuration)) transitionDuration.value = settings.transitionDuration
     }
   } catch (error) {
     showError(error)
@@ -437,6 +443,24 @@ async function savePlaybackSettings(nextPlayMode: PlayMode, nextRepeatMode: Repe
   })()
   playbackSettingsSavePromise = task
   await task
+}
+
+async function saveTransitionSettings(event: Event) {
+  const form = event.currentTarget as HTMLFormElement
+  const nextTransition = (form.elements.namedItem('transition') as HTMLSelectElement).value as Transition
+  const nextDuration = Number((form.elements.namedItem('transitionDuration') as HTMLSelectElement).value)
+  const previousTransition = transition.value
+  const previousDuration = transitionDuration.value
+  transition.value = nextTransition
+  transitionDuration.value = nextDuration
+  try {
+    await UpdatePlaybackTransition(nextTransition, nextDuration)
+    showSuccess(t('transitionSaved'))
+  } catch (error) {
+    transition.value = previousTransition
+    transitionDuration.value = previousDuration
+    showError(error)
+  }
 }
 
 function askRemoveItem(item: PDFItem) {
@@ -1009,6 +1033,25 @@ onBeforeUnmount(() => {
                 </button>
               </div>
             </div>
+            <form class="transition-settings" @change="saveTransitionSettings">
+              <label class="pref-item">
+                <span class="pref-label">{{ t('transitionEffect') }}</span>
+                <select name="transition" class="select-control" v-model="transition">
+                  <option value="none">{{ t('transitionNone') }}</option>
+                  <option value="fade">{{ t('transitionFade') }}</option>
+                  <option value="slide">{{ t('transitionSlide') }}</option>
+                  <option value="zoom">{{ t('transitionZoom') }}</option>
+                </select>
+              </label>
+              <label class="pref-item">
+                <span class="pref-label">{{ t('transitionDuration') }}</span>
+                <select name="transitionDuration" class="select-control" v-model.number="transitionDuration">
+                  <option :value="300">300 ms</option>
+                  <option :value="500">500 ms</option>
+                  <option :value="800">800 ms</option>
+                </select>
+              </label>
+            </form>
           </div>
         </div>
 

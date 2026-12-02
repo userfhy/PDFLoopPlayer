@@ -48,9 +48,11 @@ type ScreenOption struct {
 }
 
 type PlaybackSettings struct {
-	PlayMode   string `json:"playMode"`
-	RepeatMode string `json:"repeatMode"`
-	FitMode    string `json:"fitMode"`
+	PlayMode           string `json:"playMode"`
+	RepeatMode         string `json:"repeatMode"`
+	FitMode            string `json:"fitMode"`
+	Transition         string `json:"transition"`
+	TransitionDuration int    `json:"transitionDuration"`
 }
 
 type PlaybackState struct {
@@ -202,7 +204,9 @@ func (s *AppService) initDB() error {
 			('repeat_mode', 'loop'),
 			('language', 'en'),
 			('theme', 'light'),
-			('fit_mode', ?);
+			('fit_mode', ?),
+			('transition', 'fade'),
+			('transition_duration', '500');
 	`, defaultFitMode); err != nil {
 		return fmt.Errorf("initialize default app settings: %w", err)
 	}
@@ -247,11 +251,13 @@ func (s *AppService) initDB() error {
 // GetPlaybackSettings 返回播放顺序、循环方式和显示模式设置。
 func (s *AppService) GetPlaybackSettings() (PlaybackSettings, error) {
 	settings := PlaybackSettings{
-		PlayMode:   "sequential",
-		RepeatMode: "loop",
-		FitMode:    defaultFitMode,
+		PlayMode:           "sequential",
+		RepeatMode:         "loop",
+		FitMode:            defaultFitMode,
+		Transition:         "fade",
+		TransitionDuration: 500,
 	}
-	rows, err := s.db.Query(`SELECT key, value FROM app_settings WHERE key IN ('play_mode', 'repeat_mode', 'fit_mode')`)
+	rows, err := s.db.Query(`SELECT key, value FROM app_settings WHERE key IN ('play_mode', 'repeat_mode', 'fit_mode', 'transition', 'transition_duration')`)
 	if err != nil {
 		return settings, err
 	}
@@ -274,6 +280,14 @@ func (s *AppService) GetPlaybackSettings() (PlaybackSettings, error) {
 		case "fit_mode":
 			if validFitMode(value) {
 				settings.FitMode = value
+			}
+		case "transition":
+			if value == "none" || value == "fade" || value == "slide" || value == "zoom" {
+				settings.Transition = value
+			}
+		case "transition_duration":
+			if value == "300" || value == "500" || value == "800" {
+				_, _ = fmt.Sscanf(value, "%d", &settings.TransitionDuration)
 			}
 		}
 	}
@@ -303,6 +317,26 @@ func (s *AppService) UpdatePlaybackSettings(playMode string, repeatMode string) 
 			VALUES (?, ?)
 			ON CONFLICT(key) DO UPDATE SET value = excluded.value
 		`, pair[0], pair[1]); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (s *AppService) UpdatePlaybackTransition(transition string, duration int) error {
+	if transition != "none" && transition != "fade" && transition != "slide" && transition != "zoom" {
+		return errors.New(s.localized("\u4e0d\u652f\u6301\u7684\u5207\u6362\u6548\u679c", "Unsupported transition effect"))
+	}
+	if duration != 300 && duration != 500 && duration != 800 {
+		return errors.New(s.localized("\u4e0d\u652f\u6301\u7684\u5207\u6362\u65f6\u957f", "Unsupported transition duration"))
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, pair := range [][2]string{{"transition", transition}, {"transition_duration", strconv.Itoa(duration)}} {
+		if _, err := tx.Exec(`INSERT INTO app_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, pair[0], pair[1]); err != nil {
 			return err
 		}
 	}

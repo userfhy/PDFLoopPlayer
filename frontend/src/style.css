@@ -563,6 +563,14 @@ button:disabled {
   gap: 8px;
 }
 
+.transition-settings {
+  display: flex;
+  align-items: center;
+  gap: 10px 18px;
+  flex-wrap: wrap;
+  margin: 0;
+}
+
 .pref-label {
   font-size: 12px;
   color: var(--text-secondary);
@@ -1450,6 +1458,17 @@ button:disabled {
 
 .playback-stage-safe {
   bottom: 92px;
+}
+
+.playback-transition-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  place-items: center;
+  overflow: hidden;
+  pointer-events: none;
 }
 
 .playback-canvas,

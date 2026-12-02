@@ -9,6 +9,9 @@ import (
 func TestPlaybackFitModePersists(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "settings.db")
 	s := openThemeTestService(t, path)
+	if got, err := s.GetPlaybackSettings(); err != nil || got.Transition != "fade" || got.TransitionDuration != 500 {
+		t.Fatalf("default transition = %+v, %v", got, err)
+	}
 	var stored string
 	if err := s.db.QueryRow("SELECT value FROM app_settings WHERE key = 'fit_mode'").Scan(&stored); err != nil || stored != defaultFitMode {
 		t.Fatalf("stored default fit mode = %q, %v", stored, err)
@@ -24,11 +27,20 @@ func TestPlaybackFitModePersists(t *testing.T) {
 	if err := s.UpdatePlaybackSettings("random", "once"); err != nil {
 		t.Fatal(err)
 	}
+	if err := s.UpdatePlaybackTransition("zoom", 800); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpdatePlaybackTransition("invalid", 500); err == nil {
+		t.Fatal("expected invalid transition to be rejected")
+	}
+	if err := s.UpdatePlaybackTransition("fade", 250); err == nil {
+		t.Fatal("expected invalid transition duration to be rejected")
+	}
 	if err := s.close(); err != nil {
 		t.Fatal(err)
 	}
 	s = openThemeTestService(t, path)
-	want := PlaybackSettings{PlayMode: "random", RepeatMode: "once", FitMode: "height"}
+	want := PlaybackSettings{PlayMode: "random", RepeatMode: "once", FitMode: "height", Transition: "zoom", TransitionDuration: 800}
 	if got, err := s.GetPlaybackSettings(); err != nil || got != want {
 		t.Fatalf("restored settings = %+v, %v; want %+v", got, err, want)
 	}
