@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -42,6 +43,8 @@ type ScreenOption struct {
 	ID        string `json:"id"`
 	Name      string `json:"name"`
 	IsPrimary bool   `json:"isPrimary"`
+	Width     int    `json:"width"`
+	Height    int    `json:"height"`
 }
 
 type PlaybackSettings struct {
@@ -633,8 +636,12 @@ func (s *AppService) ReportPlaybackState(session string, sequence uint64, state 
 	s.playbackState = state
 	s.stateLock.Unlock()
 
-	if s.app != nil {
-		s.app.Event.Emit("playback:state", state)
+	s.publishPlaybackState(state)
+}
+
+func (s *AppService) publishPlaybackState(state PlaybackState) {
+	if s.mainWindow != nil {
+		s.mainWindow.DispatchWailsEvent(&application.CustomEvent{Name: "playback:state", Data: state})
 	}
 }
 
@@ -645,7 +652,9 @@ func (s *AppService) SendPlaybackCommand(action string, value string) {
 		return
 	}
 	if s.app != nil {
-		s.app.Event.Emit("playback:command", PlaybackCommand{Action: action, Value: value})
+		if window, ok := s.app.Window.GetByName("pdf-playback"); ok {
+			window.DispatchWailsEvent(&application.CustomEvent{Name: "playback:command", Data: PlaybackCommand{Action: action, Value: value}})
+		}
 	}
 }
 
@@ -660,10 +669,24 @@ func (s *AppService) ListScreens() ([]ScreenOption, error) {
 		if screen == nil {
 			continue
 		}
-		name := strings.TrimSpace(screen.Name)
-		options = append(options, ScreenOption{ID: screen.ID, Name: name, IsPrimary: screen.IsPrimary})
+		options = append(options, displayOption(screen))
 	}
 	return options, nil
+}
+
+// Display the OS resolution, not the DPI-scaled window-layout dimensions.
+func displayOption(screen *application.Screen) ScreenOption {
+	bounds := screen.PhysicalBounds
+	if bounds.IsEmpty() {
+		bounds = screen.Bounds
+	}
+	return ScreenOption{
+		ID:        screen.ID,
+		Name:      strings.TrimSpace(screen.Name),
+		IsPrimary: screen.IsPrimary,
+		Width:     bounds.Width,
+		Height:    bounds.Height,
+	}
 }
 
 // OpenPlaybackWindow opens the playback view fullscreen on the requested display.
@@ -753,7 +776,7 @@ func (s *AppService) openPlaybackWindow(screenID string, resume bool) error {
 	}
 	s.playbackState = initialState
 	s.stateLock.Unlock()
-	s.app.Event.Emit("playback:state", initialState)
+	s.publishPlaybackState(initialState)
 
 	playbackURL := "/?playback=1&session=" + strconv.FormatUint(sessionID, 10)
 	if isRemote {
@@ -762,23 +785,38 @@ func (s *AppService) openPlaybackWindow(screenID string, resume bool) error {
 	if resume {
 		playbackURL += "&resume=1"
 	}
+	windowStartState := application.WindowStateFullscreen
+	placeBeforeFullscreen := runtime.GOOS == "windows"
+	if placeBeforeFullscreen {
+		windowStartState = application.WindowStateNormal
+	}
 	window := s.app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Name:             "pdf-playback",
 		Title:            s.localized("PDFLoopPlayer 播放", "PDFLoopPlayer Playback"),
 		URL:              playbackURL,
-		Width:            target.WorkArea.Width,
-		Height:           target.WorkArea.Height,
+		Width:            target.Bounds.Width,
+		Height:           target.Bounds.Height,
 		X:                0,
 		Y:                0,
 		Screen:           target,
 		InitialPosition:  application.WindowXY,
-		StartState:       application.WindowStateFullscreen,
+		StartState:       windowStartState,
+		Hidden:           placeBeforeFullscreen,
 		Frameless:        true,
 		BackgroundColour: application.RGBA{Red: 0, Green: 0, Blue: 0, Alpha: 255},
 	})
 	window.RegisterHook(events.Common.WindowClosing, func(_ *application.WindowEvent) {
 		s.clearPlaybackSession(sessionID)
 	})
+	if placeBeforeFullscreen {
+		// Wails/Windows applies StartState before positioning on options.Screen.
+		// Move to the target's physical rectangle first so fullscreen reads the
+		// right monitor even with mixed DPI or negative desktop coordinates.
+		if !target.PhysicalBounds.IsEmpty() {
+			window.SetPhysicalBounds(target.PhysicalBounds)
+		}
+		window.Fullscreen()
+	}
 	window.Show()
 	return nil
 }
@@ -798,9 +836,7 @@ func (s *AppService) clearPlaybackSession(sessionID uint64) {
 	state := PlaybackState{Revision: s.playbackState.Revision + 1}
 	s.playbackState = state
 	s.stateLock.Unlock()
-	if s.app != nil {
-		s.app.Event.Emit("playback:state", state)
-	}
+	s.publishPlaybackState(state)
 }
 
 // ClosePlaybackWindow closes the dedicated playback window when it is open.

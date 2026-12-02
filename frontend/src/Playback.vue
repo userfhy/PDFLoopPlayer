@@ -27,6 +27,7 @@ import {
   type PlaybackCommand
 } from './media'
 import { language, t } from './i18n'
+import { withPlaybackTimeout } from './playbackTimeout'
 
 import { loadPagedDocument, renderPagedPage, showPageFrame, type PagedDocument, type PagedDocumentTask } from './pagedMedia'
 
@@ -56,6 +57,7 @@ const pageNumber = ref(1)
 const totalPages = ref(0)
 const pagedDocument = shallowRef<PagedDocument | null>(null)
 let pagedLoadingTask: PagedDocumentTask | null = null
+const playbackStage = ref<HTMLElement | null>(null)
 const canvas = ref<HTMLCanvasElement | null>(null)
 const imageUrl = ref('')
 const displayedMediaType = ref<'page' | 'image'>('page')
@@ -99,24 +101,23 @@ const fitMode = computed(() => {
 const isCurrentImage = computed(() => currentItem.value?.mediaType === 'image')
 const secondsUntilAdvance = ref(0)
 const progressPercent = ref(0)
-const viewportSize = ref({ width: window.innerWidth, height: window.innerHeight })
+const stageSize = ref({ width: 1, height: 1 })
+const fitPadding = isRemoteMode ? 0 : 32
+let stageObserver: ResizeObserver | undefined
 let countdown: ReturnType<typeof setInterval> | undefined
 
 const imageStyle = computed(() => {
   if (!isCurrentImage.value || !imageNatural.value) return undefined
-  const viewportWidth = viewportSize.value.width
-  const viewportHeight = viewportSize.value.height
-  const toolbarShown = !isRemoteMode && controlsVisible.value
-  const safeHeight = toolbarShown ? Math.max(1, viewportHeight - 92) : viewportHeight
+  const { width, height } = stageSize.value
   return computeImageStyle(
     imageNatural.value.width,
     imageNatural.value.height,
     currentRotation.value,
-    viewportWidth,
-    viewportHeight,
-    safeHeight,
+    width,
+    height,
+    height,
     fitMode.value,
-    32
+    fitPadding
   )
 })
 
@@ -190,10 +191,11 @@ function updateCountdownState(report = true) {
   const nextProgress = totalDurationMs > 0
     ? Math.round((Math.min(totalDurationMs, Math.max(0, totalDurationMs - leftMs)) / totalDurationMs) * 100)
     : 0
-  const changed = nextSeconds !== secondsUntilAdvance.value || nextProgress !== progressPercent.value
+  const secondsChanged = nextSeconds !== secondsUntilAdvance.value
   secondsUntilAdvance.value = nextSeconds
   progressPercent.value = nextProgress
-  if (report && changed) syncRemoteState()
+  // Keep local animation smooth without repainting the control window five times a second.
+  if (report && secondsChanged) syncRemoteState()
 }
 
 function scheduleNext(savedRemaining?: number) {
@@ -218,11 +220,11 @@ async function renderPage() {
   if (!source || !target || disposed) return false
 
   const renderId = ++renderSequence
-  const viewportWidth = window.innerWidth
-  const viewportHeight = window.innerHeight
-  const toolbarShown = !isRemoteMode && controlsVisible.value
-  const safeHeight = toolbarShown ? Math.max(1, viewportHeight - 92) : viewportHeight
-  const frame = await renderPagedPage(source, targetPageNumber, currentRotation.value, fitMode.value, viewportWidth, viewportHeight, safeHeight)
+  const { width, height } = stageSize.value
+  const frame = await renderPagedPage(source, targetPageNumber, currentRotation.value, fitMode.value, width, height, {
+    projection: isRemoteMode,
+    padding: fitPadding
+  })
 
   // Keep the last complete frame visible while the next page renders.
   if (renderId !== renderSequence || source !== pagedDocument.value || targetPageNumber !== pageNumber.value || target !== canvas.value) return false
@@ -248,6 +250,14 @@ function buildRoundQueue(source: PDFItem[], avoidFirstId = ''): PDFItem[] {
   return list
 }
 
+function releasePagedDocument() {
+  const task = pagedLoadingTask
+  pagedLoadingTask = null
+  pagedDocument.value = null
+  // Start cleanup without making the next file wait on the previous PDF worker.
+  void task?.destroy().catch(() => {})
+}
+
 async function tryLoadItemAt(index: number, initialPage: 'first' | 'last', bookmark?: PlaybackBookmark): Promise<boolean> {
   const item = playlist.value[index]
   if (disposed || !item || failedIDs.has(item.id)) return false
@@ -257,38 +267,34 @@ async function tryLoadItemAt(index: number, initialPage: 'first' | 'last', bookm
   renderSequence++
   playbackError.value = null
   try {
-    await pagedLoadingTask?.destroy()
-    pagedLoadingTask = null
-    pagedDocument.value = null
-
-    const base64 = await GetPDFData(item.id)
+    releasePagedDocument()
+    const read = GetPDFData(item.id)
+    const base64 = await withPlaybackTimeout(read, 30000, () => t('playbackLoadTimeout'), () => { void read.cancel().catch(() => {}) })
+    if (disposed) return false
     if (!base64) throw new Error(t('emptyFile'))
 
     if (item.mediaType === 'image') {
       const url = base64ToObjectUrl(base64, mimeTypeForFilename(item.name))
-      await new Promise<void>((resolve, reject) => {
-        const img = new Image()
-        img.onload = () => {
-          if (disposed) {
-            URL.revokeObjectURL(url)
-            resolve()
-            return
-          }
-          const previousUrl = imageUrl.value
-          imageNatural.value = { width: img.naturalWidth, height: img.naturalHeight }
-          imageUrl.value = url
-          displayedMediaType.value = 'image'
-          hasVisibleFrame.value = true
-          if (previousUrl) URL.revokeObjectURL(previousUrl)
-          resolve()
-        }
-        img.onerror = () => {
-          URL.revokeObjectURL(url)
-          reject(new Error(t('invalidImage')))
-        }
-        img.src = url
-      })
-      if (disposed) return false
+      const img = new Image()
+      try {
+        const decoded = new Promise<void>((resolve, reject) => {
+          img.onload = () => resolve()
+          img.onerror = () => reject(new Error(t('invalidImage')))
+          img.src = url
+        })
+        await withPlaybackTimeout(decoded, 30000, () => t('playbackLoadTimeout'))
+        if (disposed) return false
+        const previousUrl = imageUrl.value
+        imageNatural.value = { width: img.naturalWidth, height: img.naturalHeight }
+        imageUrl.value = url
+        displayedMediaType.value = 'image'
+        hasVisibleFrame.value = true
+        if (previousUrl) URL.revokeObjectURL(previousUrl)
+      } finally {
+        img.onload = null
+        img.onerror = null
+        if (imageUrl.value !== url) URL.revokeObjectURL(url)
+      }
       itemIndex.value = index
       totalPages.value = 1
       pageNumber.value = 1
@@ -305,7 +311,7 @@ async function tryLoadItemAt(index: number, initialPage: 'first' | 'last', bookm
 
     if (disposed) return false
     pagedLoadingTask = loadPagedDocument(base64ToBytes(base64), item.mediaType)
-    const source = await pagedLoadingTask.promise
+    const source = await withPlaybackTimeout(pagedLoadingTask.promise, 30000, () => t('playbackLoadTimeout'))
     if (disposed) return false
     const savedPage = bookmark?.mediaType === item.mediaType ? bookmark : undefined
     if (source.kind === 'text' && savedPage && savedPage.pageNumber > source.numPages) {
@@ -330,6 +336,7 @@ async function tryLoadItemAt(index: number, initialPage: 'first' | 'last', bookm
     return true
   } catch (error) {
     if (disposed) return false
+    releasePagedDocument()
     failedIDs.add(item.id)
     const detail = error instanceof Error ? error.message : String(error)
     playbackError.value = () => t(bookmark ? 'resumeFileFailed' : 'skippedFile', { name: item.name, error: detail })
@@ -346,7 +353,7 @@ async function finishOrLoop(): Promise<boolean> {
       void ClosePlaybackWindow().catch(() => {})
       return true
     }
-    playbackError.value = () => t('noPlayableFiles')
+    playbackError.value ??= () => t('noPlayableFiles')
     syncRemoteState()
     return false
   }
@@ -354,7 +361,7 @@ async function finishOrLoop(): Promise<boolean> {
   if (failedIDs.size >= rawPlaylist.value.length) {
     loading.value = false
     clearSchedule()
-    playbackError.value = () => t('noPlayableFiles')
+    playbackError.value ??= () => t('noPlayableFiles')
     syncRemoteState()
     return false
   }
@@ -365,7 +372,7 @@ async function finishOrLoop(): Promise<boolean> {
   }
   loading.value = false
   clearSchedule()
-  playbackError.value = () => t('noPlayableFiles')
+  playbackError.value ??= () => t('noPlayableFiles')
   syncRemoteState()
   return false
 }
@@ -517,8 +524,17 @@ function rotate(direction: number) {
   requestRedraw()
 }
 
-function onResize() {
-  viewportSize.value = { width: window.innerWidth, height: window.innerHeight }
+function measureStage() {
+  const stage = playbackStage.value
+  if (!stage || !stage.clientWidth || !stage.clientHeight) return false
+  const { clientWidth: width, clientHeight: height } = stage
+  if (width === stageSize.value.width && height === stageSize.value.height) return false
+  stageSize.value = { width, height }
+  return true
+}
+
+function onStageResize() {
+  if (!measureStage()) return
   if (resizeTimer) clearTimeout(resizeTimer)
   resizeTimer = setTimeout(requestRedraw, 120)
 }
@@ -573,12 +589,12 @@ watch(language, () => {
   if (errorMessage.value) syncRemoteState()
 })
 
-watch(controlsVisible, requestRedraw)
 watch([() => currentItem.value?.id, fitMode], ([id, mode], [previousID, previousMode]) => {
   if (id !== previousID || mode === previousMode) return
+  measureStage()
   requestRedraw()
   if (!disposed) syncRemoteState()
-})
+}, { flush: 'post' })
 watch(loading, busy => {
   if (busy || !redrawPending) return
   redrawPending = false
@@ -588,7 +604,11 @@ watch(loading, busy => {
 onMounted(async () => {
   window.addEventListener('keydown', onKeydown)
   window.addEventListener('mousemove', showControls)
-  window.addEventListener('resize', onResize)
+  measureStage()
+  if (playbackStage.value) {
+    stageObserver = new ResizeObserver(onStageResize)
+    stageObserver.observe(playbackStage.value)
+  }
   unsubscribeCommand = Events.On('playback:command', ev => {
     handleRemoteCommand(ev.data as PlaybackCommand)
   })
@@ -605,11 +625,11 @@ onMounted(async () => {
     if (!receivedThemeChange) applyTheme(theme)
   }).catch(() => {})
   try {
-    const [items, settings, bookmark] = await Promise.all([
+    const [items, settings, bookmark] = await withPlaybackTimeout(Promise.all([
       ListPDFs(),
       GetPlaybackSettings(),
       resumeFromBookmark ? GetPlaybackBookmark() : null
-    ])
+    ]), 30000, () => t('playbackLoadTimeout'))
     if (disposed) return
     playMode.value = settings?.playMode === 'random' ? 'random' : 'sequential'
     repeatMode.value = settings?.repeatMode === 'once' ? 'once' : 'loop'
@@ -648,7 +668,7 @@ onBeforeUnmount(() => {
   renderSequence++
   window.removeEventListener('keydown', onKeydown)
   window.removeEventListener('mousemove', showControls)
-  window.removeEventListener('resize', onResize)
+  stageObserver?.disconnect()
   unsubscribeCommand?.()
   unsubscribeCommand = null
   unsubscribeTheme?.()
@@ -658,8 +678,7 @@ onBeforeUnmount(() => {
   clearSchedule()
   if (controlsTimer) clearTimeout(controlsTimer)
   revokeImageUrl()
-  void pagedLoadingTask?.destroy()
-  pagedLoadingTask = null
+  releasePagedDocument()
 })
 </script>
 
@@ -670,6 +689,7 @@ onBeforeUnmount(() => {
     @mousemove="showControls"
   >
     <div
+      ref="playbackStage"
       class="playback-stage"
       :class="{ 'playback-stage-safe': !isRemoteMode && controlsVisible && (fitMode === 'fit' || fitMode === 'height') }"
     >
@@ -759,7 +779,12 @@ onBeforeUnmount(() => {
             </svg>
           </button>
 
-          <button class="playback-exit" :title="t('exitPlayback') + ' (Esc)'" @click="ClosePlaybackWindow">{{ t('exit') }}</button>
+          <button type="button" class="playback-exit" :title="t('exitPlayback') + ' (Esc)'" @click="ClosePlaybackWindow">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M10 17l5-5-5-5m5 5H3M14 4h6a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1h-6" />
+            </svg>
+            {{ t('exitPlayback') }}
+          </button>
         </div>
       </nav>
     </transition>

@@ -3,6 +3,7 @@ import workerSrc from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
 import { t } from './i18n'
 import { computeMediaLayout, type FitMode } from './media'
 import { decodeText, paginateText, textPageLayout } from './textDocument'
+import { withPlaybackTimeout } from './playbackTimeout'
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = workerSrc
 
@@ -60,9 +61,12 @@ export async function renderPagedPage(
   fitMode: FitMode,
   viewportWidth: number,
   viewportHeight: number,
-  safeHeight: number
+  { projection = false, padding = 32 }: { projection?: boolean; padding?: number } = {}
 ): Promise<PageFrame> {
-  const page = source.kind === 'pdf' ? await source.pdf.getPage(pageNumber) : null
+  const pdf = source.kind === 'pdf' ? source.pdf : null
+  const page = pdf
+    ? await withPlaybackTimeout(pdf.getPage(pageNumber), 30000, () => t('playbackRenderTimeout'))
+    : null
   const angle = ((rotation + (page?.rotate ?? 0)) % 360 + 360) % 360
   const quarterTurn = angle === 90 || angle === 270
   const text = textPageLayout
@@ -70,7 +74,7 @@ export async function renderPagedPage(
     width: quarterTurn ? text.height : text.width,
     height: quarterTurn ? text.width : text.height
   }
-  const layout = computeMediaLayout(base.width, base.height, fitMode, viewportWidth, viewportHeight, safeHeight, 32)
+  const layout = computeMediaLayout(base.width, base.height, fitMode, viewportWidth, viewportHeight, viewportHeight, padding)
   const viewport = page?.getViewport({ scale: layout.scale, rotation: angle })
   const dpr = Math.min(window.devicePixelRatio || 1, 2)
   const buffer = document.createElement('canvas')
@@ -80,12 +84,16 @@ export async function renderPagedPage(
   if (!context) throw new Error(t('pageRenderFailed'))
 
   if (page && viewport) {
-    await page.render({
+    const task = page.render({
       canvas: buffer,
       canvasContext: context,
       viewport,
+      // PDF.js uses requestAnimationFrame for display intent. Offscreen projection
+      // must still finish if the WebView stops receiving animation frames.
+      intent: projection ? 'print' : 'display',
       transform: dpr === 1 ? undefined : [dpr, 0, 0, dpr, 0, 0]
-    }).promise
+    })
+    await withPlaybackTimeout(task.promise, 30000, () => t('playbackRenderTimeout'), () => task.cancel())
   } else if (source.kind === 'text') {
     const lines = source.pages[pageNumber - 1]
     if (!lines) throw new Error(t('pageRenderFailed'))

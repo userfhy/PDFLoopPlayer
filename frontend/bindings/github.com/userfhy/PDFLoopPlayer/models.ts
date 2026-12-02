@@ -73,4 +73,6 @@ export interface ScreenOption {
     "id": string;
     "name": string;
     "isPrimary": boolean;
+    "width": number;
+    "height": number;
 }

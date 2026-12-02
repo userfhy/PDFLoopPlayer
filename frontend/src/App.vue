@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { Browser, Events } from '@wailsio/runtime'
 import { PlaybackCountChanged, PlaybackFileFitModeChanged } from '../bindings/events'
-import type { PDFItem, PlaybackBookmark, PlaybackState } from '../bindings/github.com/userfhy/PDFLoopPlayer/models'
+import type { PDFItem, PlaybackBookmark, PlaybackState, ScreenOption } from '../bindings/github.com/userfhy/PDFLoopPlayer/models'
 import {
   DeletePDF,
   GetPDFData,
@@ -67,7 +67,7 @@ const previewImageNatural = ref<{ width: number; height: number } | null>(null)
 let previewLoadingTask: PagedDocumentTask | null = null
 const pendingDeleteItem = ref<PDFItem | null>(null)
 const filterText = ref('')
-const screens = ref<{ id: string; name: string; isPrimary: boolean }[]>([])
+const screens = ref<ScreenOption[]>([])
 const selectedScreenId = ref('')
 type PlayMode = 'sequential' | 'random'
 type RepeatMode = 'loop' | 'once'
@@ -603,7 +603,7 @@ async function renderPreviewPage(source: PagedDocument, pageNumber: number) {
   if (!canvas || !stage || source !== previewDocument.value) return
   const width = Math.max(1, stage.clientWidth)
   const height = Math.max(1, stage.clientHeight)
-  const frame = await renderPagedPage(source, pageNumber, previewRotation.value, previewFitMode.value, width, height, height)
+  const frame = await renderPagedPage(source, pageNumber, previewRotation.value, previewFitMode.value, width, height)
   if (source === previewDocument.value && canvas === previewCanvas.value && !showPageFrame(canvas, frame)) {
     throw new Error(t('pageRenderFailed'))
   }
@@ -679,10 +679,16 @@ function closePreview() {
   previewItem.value = null
 }
 
+function displayResolution(screen: ScreenOption) {
+  return screen.width > 0 && screen.height > 0 ? `${screen.width} × ${screen.height}` : t('unknownResolution')
+}
+
 async function loadScreens() {
   try {
     screens.value = (await ListScreens()) ?? []
-    selectedScreenId.value = screens.value.find(screen => !screen.isPrimary)?.id ?? screens.value[0]?.id ?? ''
+    if (!screens.value.some(screen => screen.id === selectedScreenId.value)) {
+      selectedScreenId.value = screens.value.find(screen => !screen.isPrimary)?.id ?? screens.value[0]?.id ?? ''
+    }
   } catch (error) {
     showError(error)
   }
@@ -901,7 +907,7 @@ onBeforeUnmount(() => {
             <div class="screen-picker">
               <select v-model="selectedScreenId" class="select-control" :aria-label="t('chooseDisplay')">
                 <option v-for="(screen, index) in screens" :key="screen.id" :value="screen.id">
-                  {{ screen.name || t('unnamedDisplay', { number: index + 1 }) }}{{ screen.isPrimary ? t('primaryDisplay') : '' }}
+                  {{ screen.name || t('unnamedDisplay', { number: index + 1 }) }}{{ t(screen.isPrimary ? 'primaryDisplay' : 'secondaryDisplaySuffix') }} · {{ displayResolution(screen) }}
                 </option>
               </select>
               <button
@@ -919,6 +925,12 @@ onBeforeUnmount(() => {
               </button>
             </div>
           </div>
+          <ul v-if="screens.length" class="display-resolutions" :aria-label="t('displayResolutions')">
+            <li v-for="screen in screens" :key="screen.id" :title="screen.name">
+              {{ t(screen.isPrimary ? 'primaryDisplayLabel' : 'secondaryDisplay') }}
+              <strong>{{ displayResolution(screen) }}</strong>
+            </li>
+          </ul>
           <div class="playback-position">
             <div class="playback-position-info">
               <span class="pref-label">{{ t(remoteState.active ? 'currentPlaybackPosition' : 'lastPlaybackPosition') }}</span>
@@ -1259,7 +1271,7 @@ onBeforeUnmount(() => {
 
     <section v-if="remoteState.active && remoteState.remote" class="remote-dock" :aria-label="t('remoteControls')">
       <div class="remote-progress-track">
-        <div class="remote-progress-bar" :style="{ width: `${remoteState.progress}%` }"></div>
+        <div class="remote-progress-bar" :style="{ transform: `scaleX(${remoteState.progress / 100})` }"></div>
       </div>
       <div class="remote-dock-inner">
         <div class="remote-info">
@@ -1328,7 +1340,12 @@ onBeforeUnmount(() => {
             </svg>
           </button>
 
-          <button class="btn btn-danger" :title="t('endRemotePlayback')" @click="sendRemoteCommand('exit')">{{ t('stopPlayback') }}</button>
+          <button class="btn btn-danger" :title="t('endRemotePlayback')" @click="sendRemoteCommand('exit')">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M10 17l5-5-5-5m5 5H3M14 4h6a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1h-6" />
+            </svg>
+            {{ t('stopPlayback') }}
+          </button>
         </div>
       </div>
     </section>
