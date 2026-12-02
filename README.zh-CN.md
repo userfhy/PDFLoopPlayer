@@ -45,6 +45,17 @@ PDFLoopPlayer 是一款面向桌面的本地文档播放工具，可管理并循
 - 播放列表和播放参数保存在 SQLite 数据库中。
 - 文件均通过本地路径读取，不会上传到网络或复制进应用数据库。
 
+## 技术栈
+
+| 类别 | 技术 | 用途 |
+| --- | --- | --- |
+| 桌面应用 | Go 1.27、Wails v3.1.0 | Windows 原生应用、窗口与显示器管理、Go 服务 |
+| 用户界面 | Vue 3.5、TypeScript 6.0 | 主窗口、播放列表、预览及播放控制 |
+| 前端构建 | Vite 8.3、Vite+ 1.8 | 开发服务器、类型检查和生产构建 |
+| PDF 渲染 | PDF.js 6.5 | 在本地渲染 PDF 页面 |
+| 本地数据库 | SQLite（通过 `modernc.org/sqlite` 1.63） | 播放列表、偏好设置和播放进度 |
+| 内嵌网页视图 | Microsoft Edge WebView2 | 在 Windows 桌面应用中显示前端界面 |
+
 ## 环境要求
 
 - Windows 10/11 x64
@@ -226,5 +237,21 @@ Copy-Item build/appicon.png frontend/public/appicon.png -Force
 Windows 可执行文件和 NSIS 安装器都使用 `build/windows/icon.ico`。macOS 的 Icon Composer 图层位于 `build/appicon.icon/Assets/wails_icon_vector.svg`，与主 SVG 同步；重新构建时由 Wails 更新 Apple 资源目录。
 
 ## 开源协议
+
+本项目以 [MIT License](LICENSE) 开源。下表列出主要技术依赖及其上游协议；每个组件仍分别受其自身协议约束。
+
+| 组件 | 版本 | 协议 |
+| --- | --- | --- |
+| PDFLoopPlayer | 应用本身 | MIT |
+| Go | 1.27 | BSD-3-Clause |
+| Wails | 3.1.0 | MIT |
+| Vue | 3.5.46 | MIT |
+| TypeScript | 6.0.3 | Apache-2.0 |
+| Vite / Vite+ | 8.3.8001 / 1.8.0 | MIT |
+| PDF.js（`pdfjs-dist`） | 6.5.438 | Apache-2.0 |
+| `modernc.org/sqlite` Go 驱动 | 1.63.0 | BSD-3-Clause |
+| SQLite 数据库引擎 | 3.54.1（由驱动捆绑） | 公共领域（Public Domain） |
+
+应用还使用了其他直接及传递依赖，其适用的声明和协议条款仍然有效。完整依赖信息请参见 `go.mod`、`go.sum`、`frontend/package.json`、`frontend/package-lock.json` 以及各依赖附带的协议文件。
 
 本项目以 MIT License 开源，详见 [LICENSE](LICENSE)。

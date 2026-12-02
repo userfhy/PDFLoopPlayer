@@ -45,6 +45,17 @@ PDFLoopPlayer is a lightweight Windows desktop app for managing and presenting l
 - Playlist entries and playback settings are stored in a local SQLite database.
 - Media files are read from their original local paths. They are not uploaded or copied into the app database.
 
+## Technology stack
+
+| Area | Technology | Use |
+| --- | --- | --- |
+| Desktop application | Go 1.27, Wails v3.1.0 | Native Windows application, windows, display selection, and Go services |
+| User interface | Vue 3.5, TypeScript 6.0 | Main window, playlist, previews, and playback controls |
+| Frontend build | Vite 8.3, Vite+ 1.8 | Development server, type checks, and production bundles |
+| PDF rendering | PDF.js 6.5 | Local PDF page rendering |
+| Local database | SQLite via `modernc.org/sqlite` 1.63 | Playlist, preferences, and playback bookmarks |
+| Embedded web view | Microsoft Edge WebView2 | Renders the frontend in the Windows desktop app |
+
 ## Requirements
 
 - Windows 10/11, x64
@@ -216,6 +227,20 @@ Copy-Item build/appicon.png frontend/public/appicon.png -Force
 
 The macOS Icon Composer layer is at `build/appicon.icon/Assets/wails_icon_vector.svg`. macOS and Linux packaging assets are also generated from the shared icon source.
 
-## License
+## Open-source licenses
 
-This project is licensed under the MIT License. See [LICENSE](LICENSE).
+This project is licensed under the [MIT License](LICENSE). Core technologies and their upstream licenses are listed below; each component remains under its own license.
+
+| Component | Version | License |
+| --- | --- | --- |
+| PDFLoopPlayer | Application | MIT |
+| Go | 1.27 | BSD-3-Clause |
+| Wails | 3.1.0 | MIT |
+| Vue | 3.5.46 | MIT |
+| TypeScript | 6.0.3 | Apache-2.0 |
+| Vite / Vite+ | 8.3.8001 / 1.8.0 | MIT |
+| PDF.js (`pdfjs-dist`) | 6.5.438 | Apache-2.0 |
+| `modernc.org/sqlite` Go driver | 1.63.0 | BSD-3-Clause |
+| SQLite engine | 3.54.1 (bundled by the driver) | Public domain |
+
+The application also uses other direct and transitive dependencies. Their applicable notices and license terms continue to apply; see `go.mod`, `go.sum`, `frontend/package.json`, and `frontend/package-lock.json` together with the license files supplied by each dependency.
